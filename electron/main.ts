@@ -41,6 +41,10 @@ const state = {
   currentX: 0,
   currentY: 0,
 
+  // Superadmin mode
+  superadminMode: false,
+  isSettingsDialogOpen: false,
+
   // Application helpers
   screenshotHelper: null as ScreenshotHelper | null,
   shortcutsHelper: null as ShortcutsHelper | null,
@@ -67,6 +71,36 @@ const state = {
     DEBUG_SUCCESS: "debug-success",
     DEBUG_ERROR: "debug-error"
   } as const
+}
+
+function syncWindowInteractionState(win?: BrowserWindow | null): void {
+  const targetWindow = win ?? state.mainWindow
+  if (!targetWindow || targetWindow.isDestroyed()) return
+
+  const shouldIgnoreMouseEvents =
+    !state.isWindowVisible ||
+    (state.superadminMode && !state.isSettingsDialogOpen)
+
+  if (shouldIgnoreMouseEvents) {
+    targetWindow.setIgnoreMouseEvents(true, { forward: true })
+  } else {
+    targetWindow.setIgnoreMouseEvents(false)
+  }
+}
+
+function syncWindowTaskbarState(win?: BrowserWindow | null): void {
+  const targetWindow = win ?? state.mainWindow
+  if (!targetWindow || targetWindow.isDestroyed()) return
+
+  targetWindow.setSkipTaskbar(state.superadminMode || !isWindows)
+}
+
+function syncWindowStealthState(win?: BrowserWindow | null): void {
+  const targetWindow = win ?? state.mainWindow
+  if (!targetWindow || targetWindow.isDestroyed()) return
+
+  syncWindowTaskbarState(targetWindow)
+  syncWindowInteractionState(targetWindow)
 }
 
 // Add interfaces for helper classes
@@ -626,9 +660,9 @@ function hideMainWindow(): void {
     const bounds = state.mainWindow.getBounds()
     state.windowPosition = { x: bounds.x, y: bounds.y }
     state.windowSize = { width: bounds.width, height: bounds.height }
-    state.mainWindow.setIgnoreMouseEvents(true, { forward: true })
     state.mainWindow.setOpacity(0)
     state.isWindowVisible = false
+    syncWindowStealthState(state.mainWindow)
     console.log("Window hidden, opacity set to 0")
   }
 }
@@ -675,7 +709,6 @@ function showMainWindow(): void {
     if (state.mainWindow.isMinimized()) {
       state.mainWindow.restore()
     }
-    state.mainWindow.setIgnoreMouseEvents(false)
     state.mainWindow.setAlwaysOnTop(true, "screen-saver", 1)
     state.mainWindow.setVisibleOnAllWorkspaces(true, {
       visibleOnFullScreen: true
@@ -683,8 +716,8 @@ function showMainWindow(): void {
     if (!(isWindows && isDev)) {
       state.mainWindow.setContentProtection(true)
     }
-    state.mainWindow.setSkipTaskbar(!isWindows)
     applyWindowOpacity(getStoredWindowOpacity(), { persist: false })
+    syncWindowTaskbarState(state.mainWindow)
     if (isWindows) {
       state.mainWindow.show()
     } else {
@@ -692,6 +725,7 @@ function showMainWindow(): void {
     }
     state.mainWindow.moveTop()
     state.isWindowVisible = true
+    syncWindowStealthState(state.mainWindow)
     console.log("Window shown and brought back into the visible work area")
   }
 }
@@ -702,6 +736,75 @@ function toggleMainWindow(): void {
     hideMainWindow();
   } else {
     showMainWindow();
+  }
+}
+
+// Superadmin stealth mode — makes the window maximally invisible to the OS
+function applySuperadminMode(enabled: boolean): void {
+  state.superadminMode = enabled
+  const win = state.mainWindow
+  if (!win || win.isDestroyed()) return
+
+  if (enabled) {
+    // 1. Invisible in the taskbar / Dock
+    syncWindowTaskbarState(win)
+
+    // 2. Not visible during screen sharing / screen capture
+    win.setContentProtection(true)
+
+    // 3. Click-through when the settings dialog is not actively in use
+    syncWindowInteractionState(win)
+
+    // 4. macOS-specific: hide from Mission Control & window lists
+    if (process.platform === "darwin") {
+      win.setHiddenInMissionControl(true)
+      win.setWindowButtonVisibility(false)
+    }
+
+    // 5. Remove from Alt-Tab / window switcher on all platforms
+    win.setAlwaysOnTop(true, "screen-saver", 1)
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+
+    // 6. Remove window shadow (reduces OS-level footprint)
+    win.setHasShadow(false)
+
+    // 7. Disguise process title to avoid detection in Activity / Task Manager
+    try {
+      win.setTitle("")
+    } catch (_) { /* best-effort */ }
+
+    console.log("Superadmin mode ENABLED – window is in full stealth")
+  } else {
+    // Restore normal behaviour
+    syncWindowTaskbarState(win)
+    if (!(isWindows && isDev)) {
+      win.setContentProtection(true)
+    } else {
+      win.setContentProtection(false)
+    }
+    syncWindowInteractionState(win)
+
+    if (process.platform === "darwin") {
+      win.setHiddenInMissionControl(false)
+    }
+
+    win.setAlwaysOnTop(true, "screen-saver", 1)
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    win.setHasShadow(!isWindows)
+
+    try {
+      win.setTitle("Interview Coder")
+    } catch (_) { /* best-effort */ }
+
+    console.log("Superadmin mode DISABLED – window restored to normal")
+  }
+
+  // Persist to config
+  configHelper.updateConfig({ superadminMode: enabled } as any)
+
+  // Notify renderer
+  if (!win.isDestroyed()) {
+    win.webContents.send("superadmin-mode-changed", { enabled })
   }
 }
 
@@ -719,6 +822,7 @@ function focusMainWindow(): void {
     state.mainWindow.show()
     state.mainWindow.focus()
     state.mainWindow.moveTop()
+    syncWindowStealthState(state.mainWindow)
   }
 }
 
@@ -930,6 +1034,33 @@ async function initializeApp() {
     })
     await createWindow()
     state.shortcutsHelper?.registerGlobalShortcuts()
+
+    // Register superadmin mode IPC handler
+    ipcMain.handle("toggle-superadmin-mode", (_event, enabled: boolean) => {
+      try {
+        applySuperadminMode(enabled)
+        return { success: true, enabled: state.superadminMode }
+      } catch (error) {
+        console.error("Error toggling superadmin mode:", error)
+        return { success: false, error: "Failed to toggle superadmin mode" }
+      }
+    })
+
+    ipcMain.handle("get-superadmin-mode", () => {
+      return { enabled: state.superadminMode }
+    })
+
+    ipcMain.handle("set-settings-dialog-open", (_event, isOpen: boolean) => {
+      state.isSettingsDialogOpen = Boolean(isOpen)
+      syncWindowInteractionState(state.mainWindow)
+      return { success: true, open: state.isSettingsDialogOpen }
+    })
+
+    // Restore superadmin mode from persisted config
+    const savedConfig = configHelper.loadConfig()
+    if (savedConfig.superadminMode) {
+      applySuperadminMode(true)
+    }
 
     // Initialize auto-updater regardless of environment
     initAutoUpdater()

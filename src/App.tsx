@@ -238,6 +238,12 @@ function App() {
   }, [findScrollableTarget])
 
   useEffect(() => {
+    window.electronAPI.setSettingsDialogOpen(isSettingsOpen).catch((error: unknown) => {
+      console.error("Failed to sync settings dialog state:", error)
+    })
+  }, [isSettingsOpen])
+
+  useEffect(() => {
     const unsubscribeOpacity = window.electronAPI.onWindowOpacityUpdated(
       ({ opacity }) => {
         setUiOpacity(opacity)

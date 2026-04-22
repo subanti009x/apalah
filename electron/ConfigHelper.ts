@@ -24,6 +24,7 @@ interface Config {
   opacity: number;
   preferredWindowWidth: number;
   preferredWindowHeight: number;
+  superadminMode: boolean;
 }
 
 interface OllamaTagsResponse {
@@ -48,7 +49,8 @@ export class ConfigHelper extends EventEmitter {
     language: "python",
     opacity: 1.0,
     preferredWindowWidth: 800,
-    preferredWindowHeight: 600
+    preferredWindowHeight: 600,
+    superadminMode: false
   };
 
   constructor() {

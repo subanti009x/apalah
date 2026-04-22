@@ -53,7 +53,7 @@ export function Header({ currentLanguage, setLanguage, onOpenSettings }: HeaderP
     // Also save the language preference to config
     window.electronAPI.updateConfig({
       language: lang
-    }).catch(error => {
+    }).catch((error: unknown) => {
       console.error('Failed to save language preference:', error);
     });
   };
@@ -109,7 +109,7 @@ export function Header({ currentLanguage, setLanguage, onOpenSettings }: HeaderP
           variant="ghost"
           size="sm"
           className="h-8 px-2 text-white/70 hover:text-white hover:bg-white/10"
-          onClick={onOpenSettings}
+          onClick={() => onOpenSettings()}
           title="Settings"
         >
           <Settings className="h-4 w-4 mr-1" />

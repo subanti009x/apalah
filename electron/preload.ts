@@ -307,6 +307,20 @@ const electronAPI = {
     return () => {
       ipcRenderer.removeListener("scroll-content", subscription)
     }
+  },
+  // Superadmin stealth mode
+  toggleSuperadminMode: (enabled: boolean) =>
+    ipcRenderer.invoke("toggle-superadmin-mode", enabled),
+  getSuperadminMode: () =>
+    ipcRenderer.invoke("get-superadmin-mode"),
+  setSettingsDialogOpen: (open: boolean) =>
+    ipcRenderer.invoke("set-settings-dialog-open", open),
+  onSuperadminModeChanged: (callback: (data: { enabled: boolean }) => void) => {
+    const subscription = (_: any, data: { enabled: boolean }) => callback(data)
+    ipcRenderer.on("superadmin-mode-changed", subscription)
+    return () => {
+      ipcRenderer.removeListener("superadmin-mode-changed", subscription)
+    }
   }
 }
 

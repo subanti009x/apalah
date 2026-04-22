@@ -11,6 +11,65 @@ import {
 } from "../ui/dialog"
 import { Input } from "../ui/input"
 
+/** Standalone inline component that toggles superadmin mode via IPC. */
+function SuperadminToggle() {
+  const [enabled, setEnabled] = useState(false)
+  const { showToast } = useToast()
+
+  useEffect(() => {
+    window.electronAPI.getSuperadminMode().then((result: { enabled: boolean }) => {
+      setEnabled(result.enabled)
+    }).catch(() => {})
+
+    const unsubscribe = window.electronAPI.onSuperadminModeChanged(
+      (data: { enabled: boolean }) => {
+        setEnabled(data.enabled)
+      }
+    )
+    return () => { unsubscribe() }
+  }, [])
+
+  const handleChange = async (next: boolean) => {
+    try {
+      const result = await window.electronAPI.toggleSuperadminMode(next)
+      if (result.success) {
+        setEnabled(next)
+        showToast(
+          next ? "Superadmin ON" : "Superadmin OFF",
+          next
+            ? "Stealth mode activated — window is now invisible to the system"
+            : "Stealth mode deactivated — window restored to normal",
+          next ? "success" : "neutral"
+        )
+      }
+    } catch (err: unknown) {
+      console.error("Superadmin toggle error:", err)
+      showToast("Error", "Failed to toggle Superadmin mode", "error")
+    }
+  }
+
+  return (
+    <div className="mt-3 rounded-2xl border border-white/8 bg-black/20 p-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-medium text-white">Superadmin</p>
+          <p className="mt-1 text-xs text-white/55">
+            Full stealth — invisible in taskbar, screen share, system monitor, and click-through.
+          </p>
+        </div>
+        <select
+          value={enabled ? "on" : "off"}
+          onChange={(e) => handleChange(e.target.value === "on")}
+          className="w-full rounded-2xl border border-white/10 bg-black/60 px-4 py-3 text-sm text-white outline-none sm:w-36"
+        >
+          <option value="off">Off</option>
+          <option value="on">On</option>
+        </select>
+      </div>
+    </div>
+  )
+}
+
 type Config = {
   assistantMode?: "coding" | "general"
   extractionModel?: string
@@ -479,6 +538,8 @@ export function SettingsDialog({
                 </select>
               </div>
             </div>
+
+            <SuperadminToggle />
           </div>
 
           <div className="rounded-[1.5rem] border border-white/10 bg-white/[0.03] p-5">

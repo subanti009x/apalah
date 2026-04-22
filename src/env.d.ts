@@ -131,6 +131,11 @@ interface ElectronAPI {
     callback: (data: { opacity: number }) => void
   ) => () => void
   onScrollContent: (callback: (data: { deltaY: number }) => void) => () => void
+  // Superadmin stealth mode
+  toggleSuperadminMode: (enabled: boolean) => Promise<{ success: boolean; enabled?: boolean; error?: string }>
+  getSuperadminMode: () => Promise<{ enabled: boolean }>
+  setSettingsDialogOpen: (open: boolean) => Promise<{ success: boolean; open?: boolean; error?: string }>
+  onSuperadminModeChanged: (callback: (data: { enabled: boolean }) => void) => () => void
   // Add update-related methods
   startUpdate: () => Promise<{ success: boolean; error?: string }>
   installUpdate: () => void
@@ -149,6 +154,7 @@ interface ElectronAPI {
     opacity?: number
     preferredWindowWidth?: number
     preferredWindowHeight?: number
+    superadminMode?: boolean
   }>
   updateConfig: (config: {
     apiKey?: string
@@ -163,6 +169,7 @@ interface ElectronAPI {
     opacity?: number
     preferredWindowWidth?: number
     preferredWindowHeight?: number
+    superadminMode?: boolean
   }) => Promise<void>
 }
 

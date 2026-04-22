@@ -236,6 +236,7 @@ export function initializeIpcHandlers(deps: IIpcHandlerDeps): void {
     return { success: false, error: "Main window not available" };
   })
 
+
   // Window management handlers
   ipcMain.handle("focus-window", () => {
     try {
