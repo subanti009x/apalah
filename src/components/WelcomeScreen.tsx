@@ -2,7 +2,7 @@ import React from 'react';
 import { Button } from './ui/button';
 
 interface WelcomeScreenProps {
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: "ollama" | "layer") => void;
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ onOpenSettings }) => {

@@ -34,6 +34,17 @@ export interface MemoryPreferences {
   debuggingFrequency: "low" | "medium" | "high"
 }
 
+export type MemoryInteractionMode = "coding" | "general"
+
+export interface MemoryModeInsight {
+  preferences: MemoryPreferences
+  longTermSummary: string
+}
+
+export interface MemoryPersonalFacts {
+  userName: string | null
+}
+
 interface MemoryProfile {
   id: string
   createdAt: string
@@ -43,6 +54,7 @@ interface MemoryProfile {
 export interface MemoryHistoryEntry {
   id: string
   type: "solve" | "debug"
+  mode?: MemoryInteractionMode
   createdAt: string
   userInput: string
   language?: string | null
@@ -65,13 +77,16 @@ export interface MemoryState {
   activeSession: ActiveSession
   preferences: MemoryPreferences
   longTermSummary: string
+  personalFacts?: MemoryPersonalFacts
   history: MemoryHistoryEntry[]
+  modeInsights?: Record<MemoryInteractionMode, MemoryModeInsight>
 }
 
 type RetrievalMode = "extract" | "solve" | "debug"
 
 interface RetrievalQuery {
   mode: RetrievalMode
+  memoryMode?: MemoryInteractionMode
   language?: string | null
   userText?: string
   currentProblemStatement?: string
@@ -82,6 +97,11 @@ const MAX_HISTORY_ITEMS = 50
 
 export class MemoryHelper {
   private memoryPath: string | null = null
+  private memoryDir: string | null = null
+  private profilePath: string | null = null
+  private activeSessionPath: string | null = null
+  private historyPath: string | null = null
+  private summaryPath: string | null = null
 
   private getDefaultState(): MemoryState {
     const now = new Date().toISOString()
@@ -109,7 +129,34 @@ export class MemoryHelper {
         debuggingFrequency: "low"
       },
       longTermSummary: "Belum ada memori jangka panjang yang cukup untuk diringkas.",
-      history: []
+      personalFacts: {
+        userName: null
+      },
+      history: [],
+      modeInsights: {
+        coding: {
+          preferences: {
+            preferredLanguage: null,
+            explanationStyle: "balanced",
+            inputStyle: "mixed",
+            responseTraits: [],
+            commonTopics: [],
+            debuggingFrequency: "low"
+          },
+          longTermSummary: "Belum ada memori coding yang cukup untuk diringkas."
+        },
+        general: {
+          preferences: {
+            preferredLanguage: null,
+            explanationStyle: "balanced",
+            inputStyle: "mixed",
+            responseTraits: [],
+            commonTopics: [],
+            debuggingFrequency: "low"
+          },
+          longTermSummary: "Belum ada memori general yang cukup untuk diringkas."
+        }
+      }
     }
   }
 
@@ -147,6 +194,57 @@ export class MemoryHelper {
       .filter((token) => token.length >= 3)
   }
 
+  private extractUserName(text: string): string | null {
+    const normalized = text.replace(/\s+/g, " ").trim()
+    if (!normalized) return null
+
+    const patterns = [
+      /\b(?:nama saya|namaku|my name is|i am|i'm|aku|saya)\s+([A-Za-z][A-Za-z' -]{1,40})/i,
+      /\b(?:panggil saya|call me)\s+([A-Za-z][A-Za-z' -]{1,40})/i
+    ]
+
+    for (const pattern of patterns) {
+      const match = normalized.match(pattern)
+      const candidate = match?.[1]?.trim()
+      if (!candidate) continue
+
+      const cleaned = candidate
+        .replace(/\b(ya|yah|dong|please|pls|bro|bang|kak)\b/gi, "")
+        .replace(/\s+/g, " ")
+        .trim()
+
+      if (cleaned.length >= 2 && cleaned.length <= 32) {
+        return cleaned
+      }
+    }
+
+    return null
+  }
+
+  private derivePersonalFacts(history: MemoryHistoryEntry[]): MemoryPersonalFacts {
+    const defaults = this.getDefaultState()
+    let bestName: string | null = null
+    let bestScore = 0
+
+    for (const entry of history) {
+      const candidate = this.extractUserName(
+        [entry.userInput, entry.problemInfo?.problem_statement || ""].filter(Boolean).join(" ")
+      )
+
+      if (!candidate) continue
+
+      const score = this.getRecencyWeight(entry.createdAt)
+      if (score > bestScore) {
+        bestName = candidate
+        bestScore = score
+      }
+    }
+
+    return {
+      userName: bestName || defaults.personalFacts?.userName || null
+    }
+  }
+
   private buildEntrySearchText(entry: MemoryHistoryEntry): string {
     return [
       entry.userInput,
@@ -161,6 +259,16 @@ export class MemoryHelper {
     ]
       .filter(Boolean)
       .join(" ")
+  }
+
+  private getRecencyWeight(createdAt: string): number {
+    const createdTime = new Date(createdAt).getTime()
+    if (Number.isNaN(createdTime)) {
+      return 0.35
+    }
+
+    const ageInDays = Math.max(0, (Date.now() - createdTime) / (1000 * 60 * 60 * 24))
+    return Math.max(0.35, 1.15 - ageInDays * 0.04)
   }
 
   private scoreHistoryEntry(entry: MemoryHistoryEntry, query: RetrievalQuery): number {
@@ -178,6 +286,11 @@ export class MemoryHelper {
       score += entry.type === "debug" ? 8 : 3
     } else if (entry.type === "solve") {
       score += 3
+    }
+
+    const entryMode = entry.mode || "coding"
+    if (query.memoryMode) {
+      score += entryMode === query.memoryMode ? 7 : -3
     }
 
     if (query.language && entry.language && query.language === entry.language) {
@@ -206,10 +319,12 @@ export class MemoryHelper {
       }
     }
 
+    score += Math.round(this.getRecencyWeight(entry.createdAt) * 6)
+
     return score
   }
 
-  private buildDerivedInsights(history: MemoryHistoryEntry[]): Pick<MemoryState, "preferences" | "longTermSummary"> {
+  private buildDerivedInsights(history: MemoryHistoryEntry[]): MemoryModeInsight {
     if (history.length === 0) {
       const defaults = this.getDefaultState()
       return {
@@ -221,11 +336,13 @@ export class MemoryHelper {
     const languageCounts = new Map<string, number>()
     const topicCounts = new Map<string, number>()
     const responseTraitCounts = new Map<string, number>()
+    const modeCounts = new Map<MemoryInteractionMode, number>()
     let detailedHints = 0
     let conciseHints = 0
     let textHeavyEntries = 0
     let screenshotHeavyEntries = 0
     let debugCount = 0
+    let weightedHistoryTotal = 0
 
     const detailRegex = /\b(detail|detailed|thorough|step[- ]by[- ]step|jelas|jelaskan|rinci|lengkap|explain)\b/i
     const conciseRegex = /\b(concise|brief|short|singkat|ringkas)\b/i
@@ -234,8 +351,13 @@ export class MemoryHelper {
     const explanationRegex = /\b(reasoning|thoughts|intuition|approach|why)\b/i
 
     for (const entry of history) {
+      const weight = this.getRecencyWeight(entry.createdAt)
+      const entryMode = entry.mode || "coding"
+      weightedHistoryTotal += weight
+      modeCounts.set(entryMode, (modeCounts.get(entryMode) || 0) + weight)
+
       if (entry.language) {
-        languageCounts.set(entry.language, (languageCounts.get(entry.language) || 0) + 1)
+        languageCounts.set(entry.language, (languageCounts.get(entry.language) || 0) + weight)
       }
 
       const combinedText = [
@@ -248,29 +370,38 @@ export class MemoryHelper {
         .join(" ")
 
       for (const topic of this.extractTopicKeywords(combinedText)) {
-        topicCounts.set(topic, (topicCounts.get(topic) || 0) + 1)
+        topicCounts.set(topic, (topicCounts.get(topic) || 0) + weight)
       }
 
-      if (detailRegex.test(combinedText)) detailedHints += 1
-      if (conciseRegex.test(combinedText)) conciseHints += 1
+      if (detailRegex.test(combinedText)) detailedHints += weight
+      if (conciseRegex.test(combinedText)) conciseHints += weight
       if (optimizedRegex.test(combinedText)) {
-        responseTraitCounts.set("optimized solutions", (responseTraitCounts.get("optimized solutions") || 0) + 1)
+        responseTraitCounts.set(
+          "optimized solutions",
+          (responseTraitCounts.get("optimized solutions") || 0) + weight
+        )
       }
       if (edgeCaseRegex.test(combinedText)) {
-        responseTraitCounts.set("edge-case awareness", (responseTraitCounts.get("edge-case awareness") || 0) + 1)
+        responseTraitCounts.set(
+          "edge-case awareness",
+          (responseTraitCounts.get("edge-case awareness") || 0) + weight
+        )
       }
       if (explanationRegex.test(combinedText) || entry.type === "debug") {
-        responseTraitCounts.set("clear reasoning", (responseTraitCounts.get("clear reasoning") || 0) + 1)
+        responseTraitCounts.set(
+          "clear reasoning",
+          (responseTraitCounts.get("clear reasoning") || 0) + weight
+        )
       }
 
       if ((entry.userInput || "").trim().length >= 140) {
-        textHeavyEntries += 1
+        textHeavyEntries += weight
       } else if (!(entry.userInput || "").trim()) {
-        screenshotHeavyEntries += 1
+        screenshotHeavyEntries += weight
       }
 
       if (entry.type === "debug") {
-        debugCount += 1
+        debugCount += weight
       }
     }
 
@@ -292,7 +423,7 @@ export class MemoryHelper {
     }
 
     let debuggingFrequency: MemoryPreferences["debuggingFrequency"] = "low"
-    const debugRatio = debugCount / Math.max(history.length, 1)
+    const debugRatio = debugCount / Math.max(weightedHistoryTotal, 1)
     if (debugRatio >= 0.5) {
       debuggingFrequency = "high"
     } else if (debugRatio >= 0.2) {
@@ -322,6 +453,13 @@ export class MemoryHelper {
       preferredLanguage ? `Bahasa yang paling sering dipakai: ${preferredLanguage}.` : null,
       `Gaya penjelasan yang cocok saat ini: ${explanationStyle}.`,
       `Pola input pengguna cenderung ${inputStyle}.`,
+      modeCounts.get("general") && modeCounts.get("coding")
+        ? `Interaksi terbaru lebih dominan pada mode ${
+            (modeCounts.get("general") || 0) > (modeCounts.get("coding") || 0)
+              ? "general"
+              : "coding"
+          }.`
+        : null,
       responseTraits.length > 0 ? `Respons yang sering berguna: ${responseTraits.join(", ")}.` : null,
       commonTopics.length > 0 ? `Topik yang sering muncul: ${commonTopics.join(", ")}.` : null,
       debugCount > 0 ? `Riwayat debugging ada ${debugCount} kali dari ${history.length} interaksi terbaru.` : null
@@ -336,18 +474,41 @@ export class MemoryHelper {
   }
 
   private ensureInitialized(): void {
-    if (this.memoryPath) {
+    if (this.memoryPath && this.memoryDir) {
       return
     }
 
+    this.memoryDir = path.join(app.getPath("userData"), "memory")
     this.memoryPath = path.join(app.getPath("userData"), "memory.json")
-    const memoryDir = path.dirname(this.memoryPath)
+    this.profilePath = path.join(this.memoryDir, "profile.json")
+    this.activeSessionPath = path.join(this.memoryDir, "active-session.json")
+    this.historyPath = path.join(this.memoryDir, "history.json")
+    this.summaryPath = path.join(this.memoryDir, "summary.json")
 
-    if (!fs.existsSync(memoryDir)) {
-      fs.mkdirSync(memoryDir, { recursive: true })
+    if (!fs.existsSync(this.memoryDir)) {
+      fs.mkdirSync(this.memoryDir, { recursive: true })
     }
 
-    if (!fs.existsSync(this.memoryPath)) {
+    const splitFilesExist = [
+      this.profilePath,
+      this.activeSessionPath,
+      this.historyPath,
+      this.summaryPath
+    ].every((filePath) => filePath && fs.existsSync(filePath))
+
+    if (!splitFilesExist) {
+      if (fs.existsSync(this.memoryPath)) {
+        try {
+          const raw = fs.readFileSync(this.memoryPath, "utf8")
+          const parsed = JSON.parse(raw) as Partial<MemoryState>
+          const migratedState = this.sanitizeState(parsed)
+          this.writeState(migratedState)
+          return
+        } catch (error) {
+          console.error("Failed to migrate legacy memory.json:", error)
+        }
+      }
+
       this.writeState(this.getDefaultState())
     }
   }
@@ -358,21 +519,28 @@ export class MemoryHelper {
     const profile = state?.profile || defaults.profile
     const activeSession = state?.activeSession || defaults.activeSession
     const history = Array.isArray(state?.history) ? state!.history : defaults.history
-    const derivedInsights = this.buildDerivedInsights(
-      history
-        .filter(Boolean)
-        .slice(0, MAX_HISTORY_ITEMS)
-        .map((entry) => ({
-          id: entry.id || randomUUID(),
-          type: entry.type === "debug" ? "debug" : "solve",
-          createdAt: entry.createdAt || now,
-          userInput: typeof entry.userInput === "string" ? entry.userInput : "",
-          language: typeof entry.language === "string" ? entry.language : null,
-          problemInfo: entry.problemInfo || null,
-          solution: entry.solution || null,
-          debug: entry.debug || null
-        }))
+    const normalizedHistory: MemoryHistoryEntry[] = history
+      .filter(Boolean)
+      .slice(0, MAX_HISTORY_ITEMS)
+      .map((entry): MemoryHistoryEntry => ({
+        id: entry.id || randomUUID(),
+        type: entry.type === "debug" ? "debug" : "solve",
+        mode: entry.mode === "general" ? "general" : "coding",
+        createdAt: entry.createdAt || now,
+        userInput: typeof entry.userInput === "string" ? entry.userInput : "",
+        language: typeof entry.language === "string" ? entry.language : null,
+        problemInfo: entry.problemInfo || null,
+        solution: entry.solution || null,
+        debug: entry.debug || null
+      }))
+    const derivedInsights = this.buildDerivedInsights(normalizedHistory)
+    const codingInsights = this.buildDerivedInsights(
+      normalizedHistory.filter((entry) => (entry.mode || "coding") === "coding")
     )
+    const generalInsights = this.buildDerivedInsights(
+      normalizedHistory.filter((entry) => (entry.mode || "coding") === "general")
+    )
+    const personalFacts = this.derivePersonalFacts(normalizedHistory)
 
     return {
       version: 1,
@@ -390,19 +558,12 @@ export class MemoryHelper {
       },
       preferences: derivedInsights.preferences,
       longTermSummary: derivedInsights.longTermSummary,
-      history: history
-        .filter(Boolean)
-        .slice(0, MAX_HISTORY_ITEMS)
-        .map((entry) => ({
-          id: entry.id || randomUUID(),
-          type: entry.type === "debug" ? "debug" : "solve",
-          createdAt: entry.createdAt || now,
-          userInput: typeof entry.userInput === "string" ? entry.userInput : "",
-          language: typeof entry.language === "string" ? entry.language : null,
-          problemInfo: entry.problemInfo || null,
-          solution: entry.solution || null,
-          debug: entry.debug || null
-        }))
+      personalFacts,
+      history: normalizedHistory,
+      modeInsights: {
+        coding: codingInsights,
+        general: generalInsights
+      }
     }
   }
 
@@ -410,9 +571,25 @@ export class MemoryHelper {
     this.ensureInitialized()
 
     try {
-      const raw = fs.readFileSync(this.memoryPath!, "utf8")
-      const parsed = JSON.parse(raw) as Partial<MemoryState>
-      return this.sanitizeState(parsed)
+      const profile = JSON.parse(fs.readFileSync(this.profilePath!, "utf8")) as Partial<MemoryState["profile"]>
+      const activeSession = JSON.parse(
+        fs.readFileSync(this.activeSessionPath!, "utf8")
+      ) as Partial<MemoryState["activeSession"]>
+      const history = JSON.parse(fs.readFileSync(this.historyPath!, "utf8")) as unknown
+      const summary = JSON.parse(fs.readFileSync(this.summaryPath!, "utf8")) as Partial<
+        Pick<MemoryState, "preferences" | "longTermSummary" | "modeInsights" | "personalFacts">
+      >
+
+      return this.sanitizeState({
+        version: 1,
+        profile: profile as MemoryProfile,
+        activeSession: activeSession as ActiveSession,
+        history: (Array.isArray(history) ? history : []) as unknown as MemoryHistoryEntry[],
+        preferences: summary.preferences,
+        longTermSummary: summary.longTermSummary,
+        personalFacts: summary.personalFacts,
+        modeInsights: summary.modeInsights
+      })
     } catch (error) {
       console.error("Failed to read memory state:", error)
       const fallbackState = this.getDefaultState()
@@ -423,6 +600,27 @@ export class MemoryHelper {
 
   private writeState(state: MemoryState): void {
     this.ensureInitialized()
+    fs.writeFileSync(this.profilePath!, JSON.stringify(state.profile, null, 2), "utf8")
+    fs.writeFileSync(
+      this.activeSessionPath!,
+      JSON.stringify(state.activeSession, null, 2),
+      "utf8"
+    )
+    fs.writeFileSync(this.historyPath!, JSON.stringify(state.history, null, 2), "utf8")
+    fs.writeFileSync(
+      this.summaryPath!,
+      JSON.stringify(
+        {
+          preferences: state.preferences,
+          longTermSummary: state.longTermSummary,
+          personalFacts: state.personalFacts,
+          modeInsights: state.modeInsights
+        },
+        null,
+        2
+      ),
+      "utf8"
+    )
     fs.writeFileSync(this.memoryPath!, JSON.stringify(state, null, 2), "utf8")
   }
 

@@ -4,7 +4,7 @@ import {
   QueryClient,
   QueryClientProvider
 } from "@tanstack/react-query"
-import { useEffect, useState, useCallback } from "react"
+import { useEffect, useState, useCallback, useRef, type CSSProperties } from "react"
 import {
   Toast,
   ToastDescription,
@@ -47,6 +47,77 @@ function App() {
   // Note: Model selection is now handled via separate extraction/solution/debugging model settings
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<"ollama" | "layer">("ollama")
+  const [uiOpacity, setUiOpacity] = useState(1)
+  const controlPressedRef = useRef(false)
+  const metaPressedRef = useRef(false)
+
+  const findScrollableTarget = useCallback((deltaY: number): HTMLElement | null => {
+    const canScroll = (element: HTMLElement) => {
+      const style = window.getComputedStyle(element)
+      const overflowY = style.overflowY
+      const isScrollable =
+        (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") &&
+        element.scrollHeight > element.clientHeight + 4
+
+      if (!isScrollable) return false
+
+      if (deltaY < 0) {
+        return element.scrollTop > 0
+      }
+
+      return element.scrollTop + element.clientHeight < element.scrollHeight
+    }
+
+    const getScrollableAncestor = (node: Element | null): HTMLElement | null => {
+      let current = node
+      while (current && current instanceof HTMLElement) {
+        if (canScroll(current)) {
+          return current
+        }
+        current = current.parentElement
+      }
+      return null
+    }
+
+    const activeScrollable = getScrollableAncestor(document.activeElement)
+    if (activeScrollable) {
+      return activeScrollable
+    }
+
+    const elementAtCenter = document.elementFromPoint(
+      Math.round(window.innerWidth / 2),
+      Math.round(window.innerHeight / 2)
+    )
+    const centeredScrollable = getScrollableAncestor(elementAtCenter)
+    if (centeredScrollable) {
+      return centeredScrollable
+    }
+
+    const scrollableCandidates = Array.from(
+      document.querySelectorAll<HTMLElement>("*")
+    ).filter((element) => {
+      const rect = element.getBoundingClientRect()
+      const isVisible =
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight
+
+      return isVisible && canScroll(element)
+    })
+
+    if (scrollableCandidates.length > 0) {
+      scrollableCandidates.sort((a, b) => {
+        const aRect = a.getBoundingClientRect()
+        const bRect = b.getBoundingClientRect()
+        return bRect.height - aRect.height
+      })
+      return scrollableCandidates[0]
+    }
+
+    return null
+  }, [])
 
   // Set unlimited credits
   const updateCredits = useCallback(() => {
@@ -93,6 +164,7 @@ function App() {
         // If no API key is found, show the settings dialog after a short delay
         if (!hasKey) {
           setTimeout(() => {
+            setSettingsSection("ollama")
             setIsSettingsOpen(true)
           }, 1000)
         }
@@ -139,6 +211,7 @@ function App() {
   useEffect(() => {
     const unsubscribeSettings = window.electronAPI.onShowSettings(() => {
       console.log("Show settings dialog requested");
+      setSettingsSection("ollama")
       setIsSettingsOpen(true);
     });
     
@@ -146,6 +219,105 @@ function App() {
       unsubscribeSettings();
     };
   }, []);
+
+  useEffect(() => {
+    const unsubscribeScroll = window.electronAPI.onScrollContent(({ deltaY }) => {
+      const target = findScrollableTarget(deltaY)
+
+      if (target) {
+        target.scrollBy({ top: deltaY, behavior: "smooth" })
+        return
+      }
+
+      window.scrollBy({ top: deltaY, behavior: "smooth" })
+    })
+
+    return () => {
+      unsubscribeScroll()
+    }
+  }, [findScrollableTarget])
+
+  useEffect(() => {
+    const unsubscribeOpacity = window.electronAPI.onWindowOpacityUpdated(
+      ({ opacity }) => {
+        setUiOpacity(opacity)
+      }
+    )
+
+    return () => {
+      unsubscribeOpacity()
+    }
+  }, [])
+
+  useEffect(() => {
+    const handleOpacityShortcut = async (event: KeyboardEvent) => {
+      if (event.type === "keyup") {
+        if (event.code === "ControlLeft" || event.code === "ControlRight" || event.key === "Control") {
+          controlPressedRef.current = false
+        }
+
+        if (event.code === "MetaLeft" || event.code === "MetaRight" || event.key === "Meta") {
+          metaPressedRef.current = false
+        }
+
+        return
+      }
+
+      if (event.code === "ControlLeft" || event.code === "ControlRight" || event.key === "Control") {
+        controlPressedRef.current = true
+      }
+
+      if (event.code === "MetaLeft" || event.code === "MetaRight" || event.key === "Meta") {
+        metaPressedRef.current = true
+      }
+
+      const hasCommandOrControl =
+        event.ctrlKey || event.metaKey || controlPressedRef.current || metaPressedRef.current
+      if (!hasCommandOrControl) {
+        return
+      }
+
+      const isDecreaseShortcut =
+        event.code === "BracketLeft" ||
+        event.code === "Escape" ||
+        event.key === "[" ||
+        event.key === "{" ||
+        event.key === "Escape" ||
+        event.key === "Esc" ||
+        event.keyCode === 219 ||
+        event.keyCode === 27
+      const isIncreaseShortcut =
+        event.code === "BracketRight" ||
+        event.key === "]" ||
+        event.key === "}" ||
+        event.keyCode === 221
+
+      if (!isDecreaseShortcut && !isIncreaseShortcut) {
+        return
+      }
+
+      event.preventDefault()
+
+      try {
+        if (isDecreaseShortcut) {
+          await window.electronAPI.decreaseWindowOpacity()
+          return
+        }
+
+        await window.electronAPI.increaseWindowOpacity()
+      } catch (error) {
+        console.error("Failed to handle opacity shortcut in renderer:", error)
+      }
+    }
+
+    window.addEventListener("keydown", handleOpacityShortcut)
+    window.addEventListener("keyup", handleOpacityShortcut)
+
+    return () => {
+      window.removeEventListener("keydown", handleOpacityShortcut)
+      window.removeEventListener("keyup", handleOpacityShortcut)
+    }
+  }, [])
 
   // Initialize basic app state
   useEffect(() => {
@@ -158,6 +330,7 @@ function App() {
         // Load config including language and model settings
         const config = await window.electronAPI.getConfig()
         const memoryState = await window.electronAPI.getMemoryState()
+        setUiOpacity(config?.opacity ?? 1)
         
         // Load language preference
         if (config && config.language) {
@@ -202,6 +375,7 @@ function App() {
         "Your Ollama connection looks unavailable. Please check your local Ollama settings.",
         "error"
       )
+      setSettingsSection("ollama")
       setIsSettingsOpen(true)
     }
 
@@ -226,8 +400,9 @@ function App() {
   }, [updateCredits, updateLanguage, markInitialized, showToast])
 
   // API Key dialog management
-  const handleOpenSettings = useCallback(() => {
+  const handleOpenSettings = useCallback((section: "ollama" | "layer" = "ollama") => {
     console.log('Opening settings dialog');
+    setSettingsSection(section);
     setIsSettingsOpen(true);
   }, []);
   
@@ -240,7 +415,10 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
         <ToastContext.Provider value={{ showToast }}>
-          <div className="relative">
+          <div
+            className="relative app-opacity-shell"
+            style={{ "--app-ui-opacity": uiOpacity } as CSSProperties}
+          >
             {isInitialized ? (
               hasApiKey ? (
                 <SubscribedApp
@@ -248,6 +426,7 @@ function App() {
                   currentLanguage={currentLanguage}
                   setLanguage={updateLanguage}
                   initialView={initialView}
+                  onOpenSettings={handleOpenSettings}
                 />
               ) : (
                 <WelcomeScreen onOpenSettings={handleOpenSettings} />
@@ -271,6 +450,7 @@ function App() {
           <SettingsDialog 
             open={isSettingsOpen} 
             onOpenChange={handleCloseSettings} 
+            initialSection={settingsSection}
           />
           
           <Toast

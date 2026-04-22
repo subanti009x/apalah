@@ -21,13 +21,15 @@ interface QueueProps {
   credits: number
   currentLanguage: string
   setLanguage: (language: string) => void
+  onOpenSettings: (section?: "ollama" | "layer") => void
 }
 
 const Queue: React.FC<QueueProps> = ({
   setView,
   credits,
   currentLanguage,
-  setLanguage
+  setLanguage,
+  onOpenSettings
 }) => {
   const { showToast } = useToast()
 
@@ -35,6 +37,7 @@ const Queue: React.FC<QueueProps> = ({
   const [tooltipHeight, setTooltipHeight] = useState(0)
   const [promptText, setPromptText] = useState("")
   const contentRef = useRef<HTMLDivElement>(null)
+  const promptInputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     let isMounted = true
@@ -71,7 +74,6 @@ const Queue: React.FC<QueueProps> = ({
 
   const {
     data: screenshots = [],
-    isLoading,
     refetch
   } = useQuery<Screenshot[]>({
     queryKey: ["screenshots"],
@@ -136,6 +138,15 @@ const Queue: React.FC<QueueProps> = ({
     showToast("Cleared", "Text input removed", "success")
   }
 
+  const handleFocusPromptInput = () => {
+    const promptInput = promptInputRef.current
+    if (!promptInput) return
+
+    promptInput.focus()
+    const cursorPosition = promptInput.value.length
+    promptInput.setSelectionRange(cursorPosition, cursorPosition)
+  }
+
   useEffect(() => {
     // Height update logic
     const updateDimensions = () => {
@@ -178,6 +189,9 @@ const Queue: React.FC<QueueProps> = ({
       window.electronAPI.onProcessCurrentInput(() => {
         handleProcess()
       }),
+      window.electronAPI.onFocusPromptInput(() => {
+        handleFocusPromptInput()
+      }),
       window.electronAPI.onSolutionError((error: string) => {
         showToast(
           "Processing Failed",
@@ -207,10 +221,6 @@ const Queue: React.FC<QueueProps> = ({
     setIsTooltipVisible(visible)
     setTooltipHeight(height)
   }
-
-  const handleOpenSettings = () => {
-    window.electronAPI.openSettingsPortal();
-  };
 
   const hasTextPrompt = promptText.trim().length > 0
   const canProcess = screenshots.length > 0 || hasTextPrompt
@@ -242,7 +252,7 @@ const Queue: React.FC<QueueProps> = ({
   }
   
   return (
-    <div ref={contentRef} className="app-shell">
+    <div ref={contentRef} className="app-shell app-shell-fit">
       <div className="app-surface">
         <div className="space-y-5">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
@@ -281,6 +291,7 @@ const Queue: React.FC<QueueProps> = ({
 
               <div className="space-y-3">
                 <textarea
+                  ref={promptInputRef}
                   value={promptText}
                   onChange={(e) => setPromptText(e.target.value)}
                   placeholder="Paste problem statement, constraints, examples, atau pertanyaan Anda di sini..."
@@ -321,6 +332,7 @@ const Queue: React.FC<QueueProps> = ({
               onProcess={handleProcess}
               onClearTextInput={handleClearTextInput}
               onDeleteAllScreenshots={handleDeleteAllScreenshots}
+              onOpenSettings={onOpenSettings}
             />
           </div>
         </div>

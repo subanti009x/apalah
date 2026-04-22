@@ -15,6 +15,11 @@ const isDev = process.env.NODE_ENV === "development"
 const shouldDisableGpu =
   process.platform === "win32" &&
   (isDev || process.env.ELECTRON_DISABLE_GPU === "1")
+const isWindows = process.platform === "win32"
+const useTransparentWindow = !isWindows
+const MIN_WINDOW_OPACITY = 0.1
+const MAX_WINDOW_OPACITY = 1
+const WINDOW_OPACITY_STEP = 0.1
 
 if (shouldDisableGpu) {
   app.disableHardwareAcceleration()
@@ -100,6 +105,8 @@ export interface IShortcutsHelperDeps {
   moveWindowRight: () => void
   moveWindowUp: () => void
   moveWindowDown: () => void
+  decreaseWindowOpacity: () => number | null
+  increaseWindowOpacity: () => number | null
 }
 
 export interface IIpcHandlerDeps {
@@ -123,6 +130,8 @@ export interface IIpcHandlerDeps {
   moveWindowRight: () => void
   moveWindowUp: () => void
   moveWindowDown: () => void
+  decreaseWindowOpacity: () => number | null
+  increaseWindowOpacity: () => number | null
 }
 
 // Initialize helpers
@@ -168,7 +177,9 @@ function initializeHelpers() {
         )
       ),
     moveWindowUp: () => moveWindowVertical((y) => y - state.step),
-    moveWindowDown: () => moveWindowVertical((y) => y + state.step)
+    moveWindowDown: () => moveWindowVertical((y) => y + state.step),
+    decreaseWindowOpacity: () => adjustWindowOpacity(-WINDOW_OPACITY_STEP),
+    increaseWindowOpacity: () => adjustWindowOpacity(WINDOW_OPACITY_STEP)
   } as IShortcutsHelperDeps)
 }
 
@@ -193,24 +204,156 @@ if (process.defaultApp && process.argv.length >= 2) {
 // Force Single Instance Lock
 const gotTheLock = app.requestSingleInstanceLock()
 
-if (!gotTheLock) {
-  app.quit()
-} else {
-  app.on("second-instance", (event, commandLine) => {
-    // Someone tried to run a second instance, we should focus our window.
-    if (state.mainWindow) {
-      if (state.mainWindow.isMinimized()) state.mainWindow.restore()
-      state.mainWindow.focus()
+// Auth callback removed as we no longer use Supabase authentication
 
-      // Protocol handler removed - no longer using auth callbacks
+function getLiveWindows(): BrowserWindow[] {
+  return BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed())
+}
+
+function pruneExtraWindows(): void {
+  const windows = getLiveWindows()
+  if (windows.length <= 1) return
+
+  const primaryWindow = state.mainWindow && !state.mainWindow.isDestroyed()
+    ? state.mainWindow
+    : windows[0]
+
+  state.mainWindow = primaryWindow
+
+  for (const window of windows) {
+    if (window === primaryWindow) continue
+    console.warn("Closing unexpected extra window", {
+      id: window.id,
+      bounds: window.getBounds()
+    })
+    window.close()
+  }
+}
+
+type WindowShortcutInput = {
+  type?: string
+  key?: string
+  code?: string
+  keyCode?: number | string
+  control?: boolean
+  meta?: boolean
+}
+
+function matchesDecreaseOpacityShortcut(input: WindowShortcutInput): boolean {
+  const keyboardInput = input
+
+  return (
+    keyboardInput.code === "BracketLeft" ||
+    keyboardInput.code === "Escape" ||
+    keyboardInput.key === "[" ||
+    keyboardInput.key === "{" ||
+    keyboardInput.key === "Escape" ||
+    keyboardInput.key === "Esc" ||
+    keyboardInput.keyCode === 219 ||
+    keyboardInput.keyCode === "Escape"
+  )
+}
+
+function matchesIncreaseOpacityShortcut(input: WindowShortcutInput): boolean {
+  const keyboardInput = input
+
+  return (
+    keyboardInput.code === "BracketRight" ||
+    keyboardInput.key === "]" ||
+    keyboardInput.key === "}" ||
+    keyboardInput.keyCode === 221
+  )
+}
+
+function matchesFocusPromptShortcut(input: WindowShortcutInput): boolean {
+  const keyboardInput = input
+
+  return (
+    keyboardInput.code === "Slash" ||
+    keyboardInput.code === "NumpadDivide" ||
+    keyboardInput.key === "/"
+  )
+}
+
+function setupFocusedWindowShortcutFallbacks(window: BrowserWindow): void {
+  let controlPressed = false
+  let metaPressed = false
+
+  window.webContents.on("before-input-event", (event, input) => {
+    const keyboardInput = input as unknown as WindowShortcutInput
+
+    const eventType = keyboardInput.type
+    const key = keyboardInput.key
+    const code = keyboardInput.code
+
+    if (eventType === "keyUp") {
+      if (code === "ControlLeft" || code === "ControlRight" || key === "Control") {
+        controlPressed = false
+      }
+
+      if (code === "MetaLeft" || code === "MetaRight" || key === "Meta") {
+        metaPressed = false
+      }
+
+      return
+    }
+
+    if (eventType !== "keyDown" && eventType !== "rawKeyDown") {
+      return
+    }
+
+    if (code === "ControlLeft" || code === "ControlRight" || key === "Control") {
+      controlPressed = true
+    }
+
+    if (code === "MetaLeft" || code === "MetaRight" || key === "Meta") {
+      metaPressed = true
+    }
+
+    const hasCommandOrControl =
+      keyboardInput.control ||
+      keyboardInput.meta ||
+      controlPressed ||
+      metaPressed
+
+    if (!hasCommandOrControl) {
+      return
+    }
+
+    if (matchesDecreaseOpacityShortcut(keyboardInput)) {
+      event.preventDefault()
+      console.log("Focused-window fallback: Command/Ctrl + [ pressed.")
+      adjustWindowOpacity(-WINDOW_OPACITY_STEP)
+      return
+    }
+
+    if (matchesIncreaseOpacityShortcut(keyboardInput)) {
+      event.preventDefault()
+      console.log("Focused-window fallback: Command/Ctrl + ] pressed.")
+      adjustWindowOpacity(WINDOW_OPACITY_STEP)
+      return
+    }
+
+    if (state.view === "queue" && matchesFocusPromptShortcut(keyboardInput)) {
+      event.preventDefault()
+      console.log("Focused-window fallback: Command/Ctrl + / pressed.")
+      focusMainWindow()
+      window.webContents.send("focus-prompt-input")
     }
   })
 }
 
-// Auth callback removed as we no longer use Supabase authentication
-
 // Window management functions
 async function createWindow(): Promise<void> {
+  pruneExtraWindows()
+
+  if (!state.mainWindow) {
+    const existingWindow = getLiveWindows()[0]
+    if (existingWindow) {
+      state.mainWindow = existingWindow
+    }
+  }
+
   if (state.mainWindow) {
     if (state.mainWindow.isMinimized()) state.mainWindow.restore()
     state.mainWindow.focus()
@@ -219,14 +362,23 @@ async function createWindow(): Promise<void> {
 
   const primaryDisplay = screen.getPrimaryDisplay()
   const workArea = primaryDisplay.workAreaSize
+  const config = configHelper.loadConfig()
+  const preferredWidth = Math.min(
+    config.preferredWindowWidth || 800,
+    Math.max(750, workArea.width - 32)
+  )
+  const preferredHeight = Math.min(
+    config.preferredWindowHeight || 600,
+    Math.max(550, workArea.height - 32)
+  )
   state.screenWidth = workArea.width
   state.screenHeight = workArea.height
   state.step = 60
   state.currentY = 50
 
   const windowSettings: Electron.BrowserWindowConstructorOptions = {
-    width: 800,
-    height: 600,
+    width: preferredWidth,
+    height: preferredHeight,
     minWidth: 750,
     minHeight: 550,
     x: state.currentX,
@@ -240,16 +392,16 @@ async function createWindow(): Promise<void> {
         : path.join(__dirname, "preload.js"),
       scrollBounce: true
     },
-    show: true,
+    show: false,
     frame: false,
-    transparent: true,
+    transparent: useTransparentWindow,
     fullscreenable: false,
-    hasShadow: false,
+    hasShadow: !isWindows,
     opacity: 1.0,  // Start with full opacity
-    backgroundColor: "#00000000",
+    backgroundColor: useTransparentWindow ? "#00000000" : "#091120",
     focusable: true,
-    skipTaskbar: true,
-    type: "panel",
+    skipTaskbar: !isWindows,
+    ...(isWindows ? {} : { type: "panel" as const }),
     paintWhenInitiallyHidden: true,
     titleBarStyle: "hidden",
     enableLargerThanScreen: true,
@@ -257,6 +409,16 @@ async function createWindow(): Promise<void> {
   }
 
   state.mainWindow = new BrowserWindow(windowSettings)
+  setupFocusedWindowShortcutFallbacks(state.mainWindow)
+
+  state.mainWindow.once("ready-to-show", () => {
+    if (!state.mainWindow?.isDestroyed()) {
+      showMainWindow()
+      if (isWindows) {
+        state.mainWindow.focus()
+      }
+    }
+  })
 
   // Add more detailed logging for window events
   state.mainWindow.webContents.on("did-finish-load", () => {
@@ -306,9 +468,6 @@ async function createWindow(): Promise<void> {
 
   // Configure window behavior
   state.mainWindow.webContents.setZoomFactor(1)
-  if (isDev) {
-    state.mainWindow.webContents.openDevTools()
-  }
   state.mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     console.log("Attempting to open URL:", url)
     try {
@@ -327,7 +486,9 @@ async function createWindow(): Promise<void> {
   })
 
   // Enhanced screen capture resistance
-  state.mainWindow.setContentProtection(true)
+  if (!(isWindows && isDev)) {
+    state.mainWindow.setContentProtection(true)
+  }
 
   state.mainWindow.setVisibleOnAllWorkspaces(true, {
     visibleOnFullScreen: true
@@ -363,25 +524,11 @@ async function createWindow(): Promise<void> {
   state.windowSize = { width: bounds.width, height: bounds.height }
   state.currentX = bounds.x
   state.currentY = bounds.y
-  state.isWindowVisible = true
-  
-  // Set opacity based on user preferences or hide initially
-  // Ensure the window is visible for the first launch or if opacity > 0.1
-  const savedOpacity = configHelper.getOpacity()
-  console.log(`Initial opacity from config: ${savedOpacity}`)
-  
-  // Always make sure window is shown first
-  state.mainWindow.showInactive()
-  
-  if (savedOpacity <= 0.1) {
-    console.log("Initial opacity too low, setting to 0 and hiding window")
-    state.mainWindow.setOpacity(0)
-    state.isWindowVisible = false
-  } else {
-    console.log(`Setting initial opacity to ${savedOpacity}`)
-    state.mainWindow.setOpacity(savedOpacity)
-    state.isWindowVisible = true
-  }
+  state.isWindowVisible = false
+
+  const savedOpacity = getStoredWindowOpacity()
+  console.log(`Setting initial opacity to ${savedOpacity}`)
+  applyWindowOpacity(savedOpacity, { persist: false })
 }
 
 function handleWindowMove(): void {
@@ -399,10 +546,78 @@ function handleWindowResize(): void {
 }
 
 function handleWindowClosed(): void {
+  const remainingWindows = getLiveWindows()
+  if (remainingWindows.length > 0) {
+    state.mainWindow = remainingWindows[0]
+    state.isWindowVisible = state.mainWindow.isVisible()
+    const bounds = state.mainWindow.getBounds()
+    state.windowPosition = { x: bounds.x, y: bounds.y }
+    state.windowSize = { width: bounds.width, height: bounds.height }
+    state.currentX = bounds.x
+    state.currentY = bounds.y
+    pruneExtraWindows()
+    return
+  }
+
   state.mainWindow = null
   state.isWindowVisible = false
   state.windowPosition = null
   state.windowSize = null
+}
+
+function clampWindowOpacity(opacity: number): number {
+  if (!Number.isFinite(opacity)) {
+    return MAX_WINDOW_OPACITY
+  }
+
+  return Math.min(
+    MAX_WINDOW_OPACITY,
+    Math.max(MIN_WINDOW_OPACITY, Number(opacity.toFixed(2)))
+  )
+}
+
+function getStoredWindowOpacity(): number {
+  return clampWindowOpacity(configHelper.getOpacity())
+}
+
+function applyWindowOpacity(
+  opacity: number,
+  options?: { persist?: boolean }
+): number {
+  const nextOpacity = clampWindowOpacity(opacity)
+
+  if (options?.persist !== false) {
+    configHelper.setOpacity(nextOpacity)
+  }
+
+  if (state.mainWindow && !state.mainWindow.isDestroyed()) {
+    state.mainWindow.setOpacity(nextOpacity)
+    state.mainWindow.webContents.send("window-opacity-updated", {
+      opacity: nextOpacity
+    })
+  }
+
+  return nextOpacity
+}
+
+function adjustWindowOpacity(delta: number): number | null {
+  const mainWindow = state.mainWindow
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return null
+  }
+
+  const currentOpacity = state.isWindowVisible
+    ? mainWindow.getOpacity()
+    : getStoredWindowOpacity()
+  const nextOpacity = applyWindowOpacity(currentOpacity + delta)
+
+  if (!state.isWindowVisible) {
+    showMainWindow()
+  } else {
+    mainWindow.focus()
+  }
+
+  return nextOpacity
 }
 
 // Window visibility functions
@@ -419,11 +634,42 @@ function hideMainWindow(): void {
 }
 
 function showMainWindow(): void {
+  pruneExtraWindows()
   if (!state.mainWindow?.isDestroyed()) {
+    const display = screen.getDisplayMatching(
+      state.windowPosition && state.windowSize
+        ? {
+            x: state.windowPosition.x,
+            y: state.windowPosition.y,
+            width: state.windowSize.width,
+            height: state.windowSize.height
+          }
+        : state.mainWindow.getBounds()
+    )
+    const workArea = display.workArea
+    const targetWidth = state.windowSize?.width || 800
+    const targetHeight = state.windowSize?.height || 600
+    const fallbackX = Math.round(workArea.x + (workArea.width - targetWidth) / 2)
+    const fallbackY = Math.round(workArea.y + Math.max(32, (workArea.height - targetHeight) / 6))
+
     if (state.windowPosition && state.windowSize) {
       state.mainWindow.setBounds({
-        ...state.windowPosition,
+        x: Math.min(
+          Math.max(workArea.x, state.windowPosition.x),
+          Math.max(workArea.x, workArea.x + workArea.width - state.windowSize.width)
+        ),
+        y: Math.min(
+          Math.max(workArea.y, state.windowPosition.y),
+          Math.max(workArea.y, workArea.y + workArea.height - state.windowSize.height)
+        ),
         ...state.windowSize
+      })
+    } else {
+      state.mainWindow.setBounds({
+        x: fallbackX,
+        y: fallbackY,
+        width: targetWidth,
+        height: targetHeight
       })
     }
     if (state.mainWindow.isMinimized()) {
@@ -434,13 +680,19 @@ function showMainWindow(): void {
     state.mainWindow.setVisibleOnAllWorkspaces(true, {
       visibleOnFullScreen: true
     })
-    state.mainWindow.setContentProtection(true)
-    state.mainWindow.setOpacity(0)
-    state.mainWindow.showInactive()
-    state.mainWindow.setOpacity(1)
+    if (!(isWindows && isDev)) {
+      state.mainWindow.setContentProtection(true)
+    }
+    state.mainWindow.setSkipTaskbar(!isWindows)
+    applyWindowOpacity(getStoredWindowOpacity(), { persist: false })
+    if (isWindows) {
+      state.mainWindow.show()
+    } else {
+      state.mainWindow.showInactive()
+    }
     state.mainWindow.moveTop()
     state.isWindowVisible = true
-    console.log("Window shown with showInactive(), opacity set to 1")
+    console.log("Window shown and brought back into the visible work area")
   }
 }
 
@@ -454,6 +706,7 @@ function toggleMainWindow(): void {
 }
 
 function focusMainWindow(): void {
+  pruneExtraWindows()
   if (!state.mainWindow?.isDestroyed()) {
     if (!state.isWindowVisible) {
       showMainWindow()
@@ -471,6 +724,7 @@ function focusMainWindow(): void {
 
 // Window movement functions
 function moveWindowHorizontal(updateFn: (x: number) => number): void {
+  pruneExtraWindows()
   if (!state.mainWindow) return
   state.currentX = updateFn(state.currentX)
   state.mainWindow.setPosition(
@@ -480,6 +734,7 @@ function moveWindowHorizontal(updateFn: (x: number) => number): void {
 }
 
 function moveWindowVertical(updateFn: (y: number) => number): void {
+  pruneExtraWindows()
   if (!state.mainWindow) return
 
   const newY = updateFn(state.currentY)
@@ -512,17 +767,73 @@ function moveWindowVertical(updateFn: (y: number) => number): void {
 function setWindowDimensions(width: number, height: number): void {
   if (!state.mainWindow?.isDestroyed()) {
     const [currentX, currentY] = state.mainWindow.getPosition()
-    const primaryDisplay = screen.getPrimaryDisplay()
-    const workArea = primaryDisplay.workAreaSize
-    const maxWidth = Math.floor(workArea.width * 0.5)
+    const display = screen.getDisplayMatching(state.mainWindow.getBounds())
+    const workArea = display.workArea
+    const maxWidth = Math.max(750, workArea.width - 32)
+    const topInset = Math.max(0, currentY - workArea.y)
+    const maxHeight = Math.max(520, workArea.height - topInset - 16)
+    const config = configHelper.loadConfig()
+    const preferredWidth = Math.min(
+      Math.max(750, config.preferredWindowWidth || 800),
+      maxWidth
+    )
+    const minimumHeight = state.view === "queue" ? 420 : 550
+    const preferredHeight = Math.max(minimumHeight, config.preferredWindowHeight || 600)
 
+    state.mainWindow.setMinimumSize(750, minimumHeight)
+
+    // Content-driven resize should respect the user's preferred layer width.
+    // We only let the height grow to fit content when needed.
     state.mainWindow.setBounds({
-      x: Math.min(currentX, workArea.width - maxWidth),
+      x: Math.min(currentX, workArea.x + workArea.width - preferredWidth),
       y: currentY,
-      width: Math.min(width + 32, maxWidth),
-      height: Math.ceil(height)
+      width: preferredWidth,
+      height: Math.min(Math.max(Math.ceil(height), minimumHeight), maxHeight)
     })
   }
+}
+
+function applyPreferredWindowDimensions(config = configHelper.loadConfig()): void {
+  if (state.mainWindow?.isDestroyed() || !state.mainWindow) {
+    return
+  }
+
+  const bounds = state.mainWindow.getBounds()
+  const display = screen.getDisplayMatching(bounds)
+  const workArea = display.workArea
+  const minimumWidth = 750
+  const minimumHeight = state.view === "queue" ? 420 : 550
+  const maxWidth = Math.max(minimumWidth, workArea.width - 32)
+  const maxHeight = Math.max(minimumHeight, workArea.height - 16)
+  const width = Math.min(
+    Math.max(minimumWidth, config.preferredWindowWidth || 800),
+    maxWidth
+  )
+  const height = Math.min(
+    Math.max(minimumHeight, config.preferredWindowHeight || 600),
+    maxHeight
+  )
+  const nextX = Math.min(
+    Math.max(workArea.x, bounds.x),
+    Math.max(workArea.x, workArea.x + workArea.width - width)
+  )
+  const nextY = Math.min(
+    Math.max(workArea.y, bounds.y),
+    Math.max(workArea.y, workArea.y + workArea.height - height)
+  )
+
+  state.mainWindow.setMinimumSize(minimumWidth, minimumHeight)
+  state.mainWindow.setBounds({
+    x: nextX,
+    y: nextY,
+    width,
+    height
+  })
+
+  state.windowPosition = { x: nextX, y: nextY }
+  state.windowSize = { width, height }
+  state.currentX = nextX
+  state.currentY = nextY
 }
 
 // Environment setup
@@ -580,6 +891,12 @@ async function initializeApp() {
     }
     
     initializeHelpers()
+    configHelper.on("config-updated", (nextConfig) => {
+      applyWindowOpacity(nextConfig.opacity ?? MAX_WINDOW_OPACITY, {
+        persist: false
+      })
+      applyPreferredWindowDimensions(nextConfig)
+    })
     initializeIpcHandlers({
       getMainWindow,
       setWindowDimensions,
@@ -607,7 +924,9 @@ async function initializeApp() {
           )
         ),
       moveWindowUp: () => moveWindowVertical((y) => y - state.step),
-      moveWindowDown: () => moveWindowVertical((y) => y + state.step)
+      moveWindowDown: () => moveWindowVertical((y) => y + state.step),
+      decreaseWindowOpacity: () => adjustWindowOpacity(-WINDOW_OPACITY_STEP),
+      increaseWindowOpacity: () => adjustWindowOpacity(WINDOW_OPACITY_STEP)
     })
     await createWindow()
     state.shortcutsHelper?.registerGlobalShortcuts()
@@ -631,23 +950,23 @@ app.on("open-url", (event, url) => {
   event.preventDefault()
 })
 
-// Handle second instance (removed auth callback handling)
-app.on("second-instance", (event, commandLine) => {
-  console.log("second-instance event received:", commandLine)
-  
-  // Focus or create the main window
-  if (!state.mainWindow) {
-    createWindow()
-  } else {
-    if (state.mainWindow.isMinimized()) state.mainWindow.restore()
-    state.mainWindow.focus()
-  }
-})
-
 // Prevent multiple instances of the app
-if (!app.requestSingleInstanceLock()) {
+if (!gotTheLock) {
   app.quit()
 } else {
+  app.on("second-instance", (event, commandLine) => {
+    console.log("second-instance event received:", commandLine)
+
+    if (!state.mainWindow) {
+      createWindow()
+    } else {
+      if (state.mainWindow.isMinimized()) state.mainWindow.restore()
+      state.mainWindow.show()
+      state.mainWindow.focus()
+      state.mainWindow.moveTop()
+    }
+  })
+
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {
       app.quit()
@@ -745,6 +1064,7 @@ export {
   focusMainWindow,
   toggleMainWindow,
   setWindowDimensions,
+  adjustWindowOpacity,
   moveWindowHorizontal,
   moveWindowVertical,
   getMainWindow,

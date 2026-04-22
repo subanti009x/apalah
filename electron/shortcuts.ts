@@ -1,9 +1,9 @@
 import { globalShortcut, app } from "electron"
 import { IShortcutsHelperDeps } from "./main"
-import { configHelper } from "./ConfigHelper"
 
 export class ShortcutsHelper {
   private deps: IShortcutsHelperDeps
+  private readonly scrollStep = 120
 
   constructor(deps: IShortcutsHelperDeps) {
     this.deps = deps
@@ -19,29 +19,25 @@ export class ShortcutsHelper {
     }
   }
 
-  private adjustOpacity(delta: number): void {
+  private decreaseOpacity(): void {
+    const nextOpacity = this.deps.decreaseWindowOpacity()
+    if (nextOpacity !== null) {
+      console.log(`Window opacity decreased to ${nextOpacity}`)
+    }
+  }
+
+  private increaseOpacity(): void {
+    const nextOpacity = this.deps.increaseWindowOpacity()
+    if (nextOpacity !== null) {
+      console.log(`Window opacity increased to ${nextOpacity}`)
+    }
+  }
+
+  private sendScrollEvent(deltaY: number): void {
     const mainWindow = this.deps.getMainWindow()
     if (!mainWindow) return
-    
-    let currentOpacity = mainWindow.getOpacity()
-    let newOpacity = Math.max(0.1, Math.min(1.0, currentOpacity + delta))
-    console.log(`Adjusting opacity from ${currentOpacity} to ${newOpacity}`)
-    
-    mainWindow.setOpacity(newOpacity)
-    
-    // Save the opacity setting to config without re-initializing the client
-    try {
-      const config = configHelper.loadConfig()
-      config.opacity = newOpacity
-      configHelper.saveConfig(config)
-    } catch (error) {
-      console.error("Error saving opacity to config:", error)
-    }
-    
-    // If we're making the window visible, also make sure it's shown and interaction is enabled
-    if (newOpacity > 0.1 && !this.deps.isVisible()) {
-      this.deps.toggleMainWindow()
-    }
+
+    mainWindow.webContents.send("scroll-content", { deltaY })
   }
 
   public registerGlobalShortcuts(): void {
@@ -80,6 +76,18 @@ export class ShortcutsHelper {
       const mainWindow = this.deps.getMainWindow()
       if (mainWindow) {
         mainWindow.webContents.send("clear-text-input")
+      }
+    })
+
+    this.registerShortcut("CommandOrControl+/", () => {
+      console.log("Command/Ctrl + / pressed. Focusing prompt input.")
+      if (this.deps.getView() !== "queue") return
+
+      this.deps.focusMainWindow()
+
+      const mainWindow = this.deps.getMainWindow()
+      if (mainWindow) {
+        mainWindow.webContents.send("focus-prompt-input")
       }
     })
 
@@ -128,6 +136,16 @@ export class ShortcutsHelper {
       this.deps.moveWindowUp()
     })
 
+    this.registerShortcut("Alt+Up", () => {
+      console.log("Alt + Up pressed. Scrolling content up.")
+      this.sendScrollEvent(-this.scrollStep)
+    })
+
+    this.registerShortcut("Alt+Down", () => {
+      console.log("Alt + Down pressed. Scrolling content down.")
+      this.sendScrollEvent(this.scrollStep)
+    })
+
     this.registerShortcut("CommandOrControl+B", () => {
       console.log("Command/Ctrl + B pressed. Toggling window visibility.")
       this.deps.toggleMainWindow()
@@ -146,12 +164,12 @@ export class ShortcutsHelper {
     // Adjust opacity shortcuts
     this.registerShortcut("CommandOrControl+[", () => {
       console.log("Command/Ctrl + [ pressed. Decreasing opacity.")
-      this.adjustOpacity(-0.1)
+      this.decreaseOpacity()
     })
 
     this.registerShortcut("CommandOrControl+]", () => {
       console.log("Command/Ctrl + ] pressed. Increasing opacity.")
-      this.adjustOpacity(0.1)
+      this.increaseOpacity()
     })
     
     // Zoom controls

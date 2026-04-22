@@ -1,6 +1,6 @@
 // Solutions.tsx
 import React, { useState, useEffect, useRef } from "react"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter"
 import { dracula } from "react-syntax-highlighter/dist/esm/styles/prism"
 
@@ -11,6 +11,8 @@ import SolutionCommands from "../components/Solutions/SolutionCommands"
 import Debug from "./Debug"
 import { useToast } from "../contexts/toast"
 import { COMMAND_KEY } from "../utils/platform"
+
+const BOTTOM_SCROLL_THRESHOLD = 48
 
 export const ContentSection = ({
   title,
@@ -42,12 +44,14 @@ const SolutionSection = ({
   title,
   content,
   isLoading,
-  currentLanguage
+  currentLanguage,
+  mode = "coding"
 }: {
   title: string
   content: React.ReactNode
   isLoading: boolean
   currentLanguage: string
+  mode?: "coding" | "general"
 }) => {
   const [copied, setCopied] = useState(false)
 
@@ -72,6 +76,10 @@ const SolutionSection = ({
               Loading solutions...
             </p>
           </div>
+        </div>
+      ) : mode === "general" ? (
+        <div className="rounded-[1.25rem] border border-white/10 bg-black/30 p-5 text-sm leading-7 text-gray-100">
+          <div className="whitespace-pre-wrap break-words">{content as string}</div>
         </div>
       ) : (
         <div className="w-full relative">
@@ -173,15 +181,19 @@ export interface SolutionsProps {
   credits: number
   currentLanguage: string
   setLanguage: (language: string) => void
+  onOpenSettings: (section?: "ollama" | "layer") => void
 }
 const Solutions: React.FC<SolutionsProps> = ({
   setView,
   credits,
   currentLanguage,
-  setLanguage
+  setLanguage,
+  onOpenSettings
 }) => {
   const queryClient = useQueryClient()
   const contentRef = useRef<HTMLDivElement>(null)
+  const scrollFrameRef = useRef<number | null>(null)
+  const shouldStickToBottomRef = useRef(true)
 
   const [debugProcessing, setDebugProcessing] = useState(false)
   const [problemStatementData, setProblemStatementData] =
@@ -196,6 +208,9 @@ const Solutions: React.FC<SolutionsProps> = ({
   )
   const [streamingSolution, setStreamingSolution] = useState<string>("")
   const [streamingDebug, setStreamingDebug] = useState<string>("")
+  const [followUpText, setFollowUpText] = useState("")
+  const [debugMenuEnabled, setDebugMenuEnabled] = useState(false)
+  const [responseMode, setResponseMode] = useState<"coding" | "general">("coding")
 
   const [isTooltipVisible, setIsTooltipVisible] = useState(false)
   const [tooltipHeight, setTooltipHeight] = useState(0)
@@ -210,6 +225,42 @@ const Solutions: React.FC<SolutionsProps> = ({
   }
 
   const [extraScreenshots, setExtraScreenshots] = useState<Screenshot[]>([])
+
+  const updateStickToBottom = (element: HTMLDivElement | null) => {
+    if (!element) return
+
+    const distanceFromBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight
+    shouldStickToBottomRef.current = distanceFromBottom <= BOTTOM_SCROLL_THRESHOLD
+  }
+
+  const scheduleScrollToBottom = () => {
+    const element = contentRef.current
+    if (!element) return
+
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current)
+    }
+
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      element.scrollTo({
+        top: element.scrollHeight,
+        behavior: "auto"
+      })
+      scrollFrameRef.current = null
+    })
+  }
+
+  useEffect(() => {
+    window.electronAPI
+      .getConfig()
+      .then((config) => {
+        setDebugMenuEnabled(Boolean(config.debugMenuEnabled))
+      })
+      .catch((error) => {
+        console.error("Failed to load solution view config:", error)
+      })
+  }, [])
 
   useEffect(() => {
     const fetchScreenshots = async () => {
@@ -292,6 +343,7 @@ const Solutions: React.FC<SolutionsProps> = ({
 
         // Reset screenshots
         setExtraScreenshots([])
+        setFollowUpText("")
         setStreamingSolution("")
         setStreamingDebug("")
 
@@ -304,18 +356,30 @@ const Solutions: React.FC<SolutionsProps> = ({
         handleDeleteAllExtraScreenshots()
       }),
       window.electronAPI.onProcessCurrentInput(() => {
-        if (extraScreenshots.length === 0) {
+        const trimmedFollowUp = followUpText.trim()
+
+        if (extraScreenshots.length === 0 && !trimmedFollowUp) {
           showToast("No Screenshots", "There are no extra screenshots to process.", "neutral")
           return
         }
 
-        window.electronAPI.triggerProcessScreenshots().catch((error) => {
+        applyImmediateGeneralProblemStatement(trimmedFollowUp)
+
+        window.electronAPI.triggerProcessScreenshots({
+          userText: trimmedFollowUp,
+          mode: "solve"
+        }).then((result) => {
+          if (result.success) {
+            setFollowUpText("")
+          }
+        }).catch((error) => {
           console.error("Error processing extra screenshots:", error)
           showToast("Error", "Failed to process extra screenshots.", "error")
         })
       }),
       window.electronAPI.onSolutionStart(() => {
         // Every time processing starts, reset relevant states
+        shouldStickToBottomRef.current = true
         setSolutionData(null)
         setThoughtsData(null)
         setTimeComplexityData(null)
@@ -337,6 +401,7 @@ const Solutions: React.FC<SolutionsProps> = ({
           thoughts: string[]
           time_complexity: string
           space_complexity: string
+          response_mode?: "coding" | "general"
         } | null
         if (!solution) {
           setView("queue")
@@ -345,6 +410,7 @@ const Solutions: React.FC<SolutionsProps> = ({
         setThoughtsData(solution?.thoughts || null)
         setTimeComplexityData(solution?.time_complexity || null)
         setSpaceComplexityData(solution?.space_complexity || null)
+        setResponseMode(solution?.response_mode === "general" ? "general" : "coding")
         console.error("Processing error:", error)
       }),
       //when the initial solution is generated, we'll set the solution data to that
@@ -353,12 +419,14 @@ const Solutions: React.FC<SolutionsProps> = ({
           console.warn("Received empty or invalid solution data")
           return
         }
+        shouldStickToBottomRef.current = true
         console.log({ data })
         const solutionData = {
           code: data.code,
           thoughts: data.thoughts,
           time_complexity: data.time_complexity,
-          space_complexity: data.space_complexity
+          space_complexity: data.space_complexity,
+          response_mode: data.response_mode
         }
 
         queryClient.setQueryData(["solution"], solutionData)
@@ -366,6 +434,7 @@ const Solutions: React.FC<SolutionsProps> = ({
         setThoughtsData(solutionData.thoughts || null)
         setTimeComplexityData(solutionData.time_complexity || null)
         setSpaceComplexityData(solutionData.space_complexity || null)
+        setResponseMode(solutionData.response_mode === "general" ? "general" : "coding")
         setStreamingSolution("")
 
         // Fetch latest screenshots when solution is successful
@@ -393,6 +462,7 @@ const Solutions: React.FC<SolutionsProps> = ({
       //########################################################
       window.electronAPI.onDebugStart(() => {
         //we'll set the debug processing state to true and use that to render a little loader
+        shouldStickToBottomRef.current = true
         setDebugProcessing(true)
         setStreamingDebug("")
       }),
@@ -401,6 +471,7 @@ const Solutions: React.FC<SolutionsProps> = ({
       }),
       //the first time debugging works, we'll set the view to debug and populate the cache with the data
       window.electronAPI.onDebugSuccess((data) => {
+        shouldStickToBottomRef.current = true
         queryClient.setQueryData(["new_solution"], data)
         setStreamingDebug("")
         setDebugProcessing(false)
@@ -425,10 +496,28 @@ const Solutions: React.FC<SolutionsProps> = ({
     ]
 
     return () => {
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current)
+      }
       resizeObserver.disconnect()
       cleanupFunctions.forEach((cleanup) => cleanup())
     }
-  }, [extraScreenshots, isTooltipVisible, queryClient, setView, showToast, tooltipHeight])
+  }, [extraScreenshots, followUpText, isTooltipVisible, queryClient, setView, showToast, tooltipHeight])
+
+  useEffect(() => {
+    if ((streamingSolution || streamingDebug) && shouldStickToBottomRef.current) {
+      scheduleScrollToBottom()
+    }
+  }, [streamingDebug, streamingSolution])
+
+  useEffect(() => {
+    if (
+      shouldStickToBottomRef.current &&
+      (solutionData || thoughtsData || timeComplexityData || spaceComplexityData)
+    ) {
+      scheduleScrollToBottom()
+    }
+  }, [solutionData, thoughtsData, timeComplexityData, spaceComplexityData])
 
   useEffect(() => {
     setProblemStatementData(
@@ -440,12 +529,14 @@ const Solutions: React.FC<SolutionsProps> = ({
       thoughts: string[]
       time_complexity: string
       space_complexity: string
+      response_mode?: "coding" | "general"
     } | null
 
     setSolutionData(initialSolution?.code ?? null)
     setThoughtsData(initialSolution?.thoughts ?? null)
     setTimeComplexityData(initialSolution?.time_complexity ?? null)
     setSpaceComplexityData(initialSolution?.space_complexity ?? null)
+    setResponseMode(initialSolution?.response_mode === "general" ? "general" : "coding")
 
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (event?.query.queryKey[0] === "problem_statement") {
@@ -459,12 +550,14 @@ const Solutions: React.FC<SolutionsProps> = ({
           thoughts: string[]
           time_complexity: string
           space_complexity: string
+          response_mode?: "coding" | "general"
         } | null
 
         setSolutionData(solution?.code ?? null)
         setThoughtsData(solution?.thoughts ?? null)
         setTimeComplexityData(solution?.time_complexity ?? null)
         setSpaceComplexityData(solution?.space_complexity ?? null)
+        setResponseMode(solution?.response_mode === "general" ? "general" : "coding")
       }
     })
     return () => unsubscribe()
@@ -473,6 +566,23 @@ const Solutions: React.FC<SolutionsProps> = ({
   const handleTooltipVisibilityChange = (visible: boolean, height: number) => {
     setIsTooltipVisible(visible)
     setTooltipHeight(height)
+  }
+
+  const applyImmediateGeneralProblemStatement = (nextText: string) => {
+    const trimmedText = nextText.trim()
+    if (responseMode !== "general" || !trimmedText) {
+      return
+    }
+
+    const nextProblemStatement = {
+      problem_statement: trimmedText,
+      constraints: "",
+      example_input: "",
+      example_output: ""
+    }
+
+    setProblemStatementData(nextProblemStatement)
+    queryClient.setQueryData(["problem_statement"], nextProblemStatement)
   }
 
   const handleDeleteExtraScreenshot = async (index: number) => {
@@ -531,6 +641,34 @@ const Solutions: React.FC<SolutionsProps> = ({
     }
   }
 
+  const handleFollowUpSubmit = async () => {
+    const trimmedFollowUp = followUpText.trim()
+
+    if (!trimmedFollowUp && extraScreenshots.length === 0) {
+      showToast("No Input", "Tambahkan teks follow-up atau screenshot terlebih dahulu.", "neutral")
+      return
+    }
+
+    try {
+      applyImmediateGeneralProblemStatement(trimmedFollowUp)
+
+      const result = await window.electronAPI.triggerProcessScreenshots({
+        userText: trimmedFollowUp,
+        mode: "solve"
+      })
+
+      if (!result.success) {
+        showToast("Error", result.error || "Failed to process follow-up", "error")
+        return
+      }
+
+      setFollowUpText("")
+    } catch (error) {
+      console.error("Error processing follow-up:", error)
+      showToast("Error", "Failed to process follow-up", "error")
+    }
+  }
+
   return (
     <>
       {!isResetting && queryClient.getQueryData(["new_solution"]) ? (
@@ -541,7 +679,13 @@ const Solutions: React.FC<SolutionsProps> = ({
           setLanguage={setLanguage}
         />
       ) : (
-        <div ref={contentRef} className="app-shell">
+        <div
+          ref={contentRef}
+          className="app-shell app-shell-fit"
+          onScroll={(event) => {
+            updateStickToBottom(event.currentTarget)
+          }}
+        >
           <div className="app-surface space-y-5">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
             <div>
@@ -575,18 +719,21 @@ const Solutions: React.FC<SolutionsProps> = ({
             credits={credits}
             currentLanguage={currentLanguage}
             setLanguage={setLanguage}
+            showDebugMenu={debugMenuEnabled}
+            onOpenSettings={onOpenSettings}
           />
 
           {/* Main Content - Modified width constraints */}
-          <div className="app-content-card w-full overflow-hidden">
+          <div className="app-content-card w-full">
               <div className="space-y-6 max-w-full">
+                <ContentSection
+                  title="Problem Statement"
+                  content={problemStatementData?.problem_statement}
+                  isLoading={!problemStatementData}
+                />
+
                 {!solutionData && (
                   <>
-                    <ContentSection
-                      title="Problem Statement"
-                      content={problemStatementData?.problem_statement}
-                      isLoading={!problemStatementData}
-                    />
                     {problemStatementData && (
                       <div className="mt-4 space-y-3">
                         <div className="flex">
@@ -612,7 +759,11 @@ const Solutions: React.FC<SolutionsProps> = ({
                 {solutionData && (
                   <>
                     <ContentSection
-                      title={`My Thoughts (${COMMAND_KEY} + Arrow keys to scroll)`}
+                      title={
+                        responseMode === "general"
+                          ? "Highlights"
+                          : `My Thoughts (${COMMAND_KEY} + Arrow keys to scroll)`
+                      }
                       content={
                         thoughtsData && (
                           <div className="space-y-3">
@@ -634,17 +785,56 @@ const Solutions: React.FC<SolutionsProps> = ({
                     />
 
                     <SolutionSection
-                      title="Solution"
+                      title={responseMode === "general" ? "Response" : "Solution"}
                       content={solutionData}
                       isLoading={!solutionData}
                       currentLanguage={currentLanguage}
+                      mode={responseMode}
                     />
 
-                    <ComplexitySection
-                      timeComplexity={timeComplexityData}
-                      spaceComplexity={spaceComplexityData}
-                      isLoading={!timeComplexityData || !spaceComplexityData}
-                    />
+                    <div className="rounded-[1.4rem] border border-white/10 bg-white/[0.03] p-4 sm:p-5">
+                      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+                        <div>
+                          <p className="app-section-title">Follow-up Input</p>
+                          <p className="mt-2 text-sm text-white/60">
+                            Lanjutkan pertanyaan dari solusi ini tanpa perlu reset. Bisa pakai teks saja atau ditambah screenshot baru.
+                          </p>
+                        </div>
+                        <div className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-white/55">
+                          {followUpText.trim().length} chars
+                        </div>
+                      </div>
+
+                      <div className="space-y-3">
+                        <textarea
+                          value={followUpText}
+                          onChange={(e) => setFollowUpText(e.target.value)}
+                          placeholder="Tulis pertanyaan lanjutan, minta revisi solusi, atau tambahkan konteks baru di sini..."
+                          className="min-h-[120px] w-full resize-y rounded-[1.25rem] border border-white/10 bg-black/35 px-4 py-4 text-sm leading-7 text-white outline-none transition placeholder:text-white/30 focus:border-cyan-200/30"
+                        />
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                          <p className="text-xs text-white/45">
+                            Gunakan tombol screenshot di toolbar untuk menambahkan gambar baru, lalu kirim follow-up dari sini.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={handleFollowUpSubmit}
+                            disabled={!followUpText.trim() && extraScreenshots.length === 0}
+                            className="inline-flex h-11 items-center justify-center rounded-2xl bg-white px-5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            Send Follow-up
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {responseMode === "coding" && (
+                      <ComplexitySection
+                        timeComplexity={timeComplexityData}
+                        spaceComplexity={spaceComplexityData}
+                        isLoading={!timeComplexityData || !spaceComplexityData}
+                      />
+                    )}
 
                     {debugProcessing && streamingDebug && (
                       <div className="space-y-3">

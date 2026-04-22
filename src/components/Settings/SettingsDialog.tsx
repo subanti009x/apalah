@@ -12,10 +12,14 @@ import {
 import { Input } from "../ui/input"
 
 type Config = {
+  assistantMode?: "coding" | "general"
   extractionModel?: string
   solutionModel?: string
   debuggingModel?: string
+  debugMenuEnabled?: boolean
   ollamaHost?: string
+  preferredWindowWidth?: number
+  preferredWindowHeight?: number
 }
 
 type MemoryState = {
@@ -40,6 +44,7 @@ type OllamaModel = {
 interface SettingsDialogProps {
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  initialSection?: "ollama" | "layer"
 }
 
 const MODEL_FIELDS = [
@@ -58,6 +63,16 @@ const MODEL_FIELDS = [
     title: "Debugging",
     description: "Model yang dipakai saat menganalisis kode dan perbaikan."
   }
+]
+
+const WINDOW_SIZE_PRESETS = [
+  { label: "Compact", width: 800, height: 600 },
+  { label: "Balanced", width: 960, height: 720 },
+  { label: "Standard", width: 1024, height: 768 },
+  { label: "Wide", width: 1280, height: 720 },
+  { label: "Large", width: 1280, height: 960 },
+  { label: "Tall", width: 1280, height: 1080 },
+  { label: "Desktop", width: 1440, height: 900 }
 ]
 
 const formatModelMeta = (model: OllamaModel) => {
@@ -80,13 +95,17 @@ const formatModelMeta = (model: OllamaModel) => {
 
 export function SettingsDialog({
   open: externalOpen,
-  onOpenChange
+  onOpenChange,
+  initialSection = "ollama"
 }: SettingsDialogProps) {
-  const [open, setOpen] = useState(externalOpen || false)
   const [ollamaHost, setOllamaHost] = useState("http://localhost:11434")
+  const [assistantMode, setAssistantMode] = useState<"coding" | "general">("coding")
   const [extractionModel, setExtractionModel] = useState("")
   const [solutionModel, setSolutionModel] = useState("")
   const [debuggingModel, setDebuggingModel] = useState("")
+  const [debugMenuEnabled, setDebugMenuEnabled] = useState(false)
+  const [preferredWindowWidth, setPreferredWindowWidth] = useState(800)
+  const [preferredWindowHeight, setPreferredWindowHeight] = useState(600)
   const [models, setModels] = useState<OllamaModel[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [isRefreshingModels, setIsRefreshingModels] = useState(false)
@@ -94,15 +113,8 @@ export function SettingsDialog({
   const [memoryState, setMemoryState] = useState<MemoryState | null>(null)
   const { showToast } = useToast()
 
-  useEffect(() => {
-    if (externalOpen !== undefined) {
-      setOpen(externalOpen)
-    }
-  }, [externalOpen])
-
   const handleOpenChange = (newOpen: boolean) => {
-    setOpen(newOpen)
-    if (onOpenChange && newOpen !== externalOpen) {
+    if (onOpenChange) {
       onOpenChange(newOpen)
     }
   }
@@ -152,7 +164,7 @@ export function SettingsDialog({
   }
 
   useEffect(() => {
-    if (!open) return
+    if (!externalOpen) return
 
     setIsLoading(true)
     window.electronAPI
@@ -160,9 +172,13 @@ export function SettingsDialog({
       .then(async (config: Config) => {
         const nextHost = config.ollamaHost || "http://localhost:11434"
         setOllamaHost(nextHost)
+        setAssistantMode(config.assistantMode === "general" ? "general" : "coding")
         setExtractionModel(config.extractionModel || "")
         setSolutionModel(config.solutionModel || "")
         setDebuggingModel(config.debuggingModel || "")
+        setDebugMenuEnabled(Boolean(config.debugMenuEnabled))
+        setPreferredWindowWidth(config.preferredWindowWidth || 800)
+        setPreferredWindowHeight(config.preferredWindowHeight || 600)
         const nextMemoryState = await window.electronAPI.getMemoryState()
         setMemoryState(nextMemoryState)
         return loadOllamaModels(nextHost, config)
@@ -174,11 +190,25 @@ export function SettingsDialog({
       .finally(() => {
         setIsLoading(false)
       })
-  }, [open, showToast])
+  }, [externalOpen, showToast])
 
   const canSave = useMemo(() => {
     return Boolean(ollamaHost.trim() && extractionModel && solutionModel && debuggingModel)
   }, [debuggingModel, extractionModel, ollamaHost, solutionModel])
+
+  const selectedWindowPreset = useMemo(() => {
+    const matchedPreset = WINDOW_SIZE_PRESETS.find(
+      (preset) =>
+        preset.width === preferredWindowWidth &&
+        preset.height === preferredWindowHeight
+    )
+
+    if (matchedPreset) {
+      return `${matchedPreset.label} (${matchedPreset.width} x ${matchedPreset.height})`
+    }
+
+    return `${preferredWindowWidth} x ${preferredWindowHeight}`
+  }, [preferredWindowHeight, preferredWindowWidth])
 
   const handleSave = async () => {
     if (!canSave) {
@@ -191,19 +221,25 @@ export function SettingsDialog({
       const result = await window.electronAPI.updateConfig({
         apiProvider: "ollama",
         apiKey: "",
+        assistantMode,
         ollamaHost,
         extractionModel,
         solutionModel,
-        debuggingModel
+        debuggingModel,
+        debugMenuEnabled,
+        preferredWindowWidth,
+        preferredWindowHeight
       })
 
       if (result) {
-        showToast("Success", "Ollama settings saved successfully", "success")
+        showToast(
+          "Success",
+          initialSection === "layer"
+            ? "Ukuran layer berhasil diperbarui."
+            : "Ollama settings saved successfully",
+          "success"
+        )
         handleOpenChange(false)
-
-        setTimeout(() => {
-          window.location.reload()
-        }, 1200)
       }
     } catch (error) {
       console.error("Failed to save settings:", error)
@@ -214,7 +250,7 @@ export function SettingsDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={Boolean(externalOpen)} onOpenChange={handleOpenChange}>
       <DialogContent
         className="settings-dialog border border-white/10 bg-[rgba(5,10,20,0.94)] text-white"
         style={{
@@ -225,7 +261,7 @@ export function SettingsDialog({
           width: "min(860px, 96vw)",
           maxHeight: "90vh",
           overflowY: "auto",
-          zIndex: 9999,
+          zIndex: 10050,
           margin: 0,
           padding: "24px",
           transition: "opacity 0.25s ease, transform 0.25s ease",
@@ -234,127 +270,214 @@ export function SettingsDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle className="text-2xl tracking-tight">Ollama Settings</DialogTitle>
+          <DialogTitle className="text-2xl tracking-tight">
+            {initialSection === "layer" ? "Settings Layer" : "Ollama Settings"}
+          </DialogTitle>
           <DialogDescription className="max-w-2xl text-white/70">
-            Aplikasi sekarang hanya memakai Ollama. Pilih model langsung dari yang tersedia
-            di mesin lokal Anda, tanpa input nama model manual.
+            {initialSection === "layer"
+              ? "Atur ukuran favorit untuk layer aplikasi. Pengaturan ini dipakai saat startup dan menjadi ukuran minimum saat tampilan menyesuaikan konten."
+              : "Aplikasi sekarang hanya memakai Ollama. Pilih model langsung dari yang tersedia di mesin lokal Anda, tanpa input nama model manual."}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-6 py-4">
-          <div className="rounded-[1.5rem] border border-white/10 bg-white/[0.03] p-5">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-end">
-              <div className="flex-1 space-y-2">
-                <label className="app-section-title text-white" htmlFor="ollamaHost">
-                  Ollama Host
-                </label>
-                <Input
-                  id="ollamaHost"
-                  value={ollamaHost}
-                  onChange={(e) => setOllamaHost(e.target.value)}
-                  placeholder="http://localhost:11434"
-                  className="h-11 rounded-2xl border-white/10 bg-black/50 text-white"
-                />
-                <p className="text-xs text-white/55">
-                  Gunakan host Ollama lokal Anda. Default-nya{" "}
-                  <span className="font-mono">http://localhost:11434</span>.
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 rounded-2xl border-white/10 bg-white/[0.03] text-white hover:bg-white/5"
-                onClick={() => loadOllamaModels(ollamaHost)}
-                disabled={isRefreshingModels}
-              >
-                {isRefreshingModels ? "Refreshing..." : "Refresh Models"}
-              </Button>
-            </div>
-
-            <div className="mt-4 rounded-2xl border border-white/10 bg-black/25 px-4 py-3 text-sm text-white/75">
-              {connectionMessage || "Periksa koneksi ke Ollama untuk memuat model lokal."}
-            </div>
-          </div>
-
-          <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
-            <div className="space-y-4 rounded-[1.5rem] border border-white/10 bg-white/[0.03] p-5">
-              <div>
-                <p className="app-section-title text-white">Installed Local Models</p>
-                <p className="mt-2 text-sm text-white/60">
-                  Daftar ini diambil langsung dari Ollama lokal Anda.
-                </p>
-              </div>
-
-              {models.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-white/10 bg-black/20 p-5 text-sm text-white/60">
-                  Belum ada model yang terbaca. Jalankan Ollama lalu install model, misalnya{" "}
-                  <span className="ml-1 font-mono text-white/85">
-                    ollama pull llama3.2-vision:11b
-                  </span>
-                  .
-                </div>
-              ) : (
-                <div className="grid gap-3">
-                  {models.map((model) => (
-                    <div
-                      key={model.name}
-                      className="rounded-2xl border border-white/8 bg-black/20 px-4 py-3"
+          {initialSection === "ollama" && (
+            <>
+              <div className="rounded-[1.5rem] border border-white/10 bg-white/[0.03] p-5">
+                <div className="flex flex-col gap-4 lg:flex-row lg:items-end">
+                  <div className="flex-1 space-y-2">
+                    <label className="app-section-title text-white" htmlFor="assistantMode">
+                      Assistant Mode
+                    </label>
+                    <select
+                      id="assistantMode"
+                      value={assistantMode}
+                      onChange={(e) => setAssistantMode(e.target.value as "coding" | "general")}
+                      className="h-11 w-full rounded-2xl border border-white/10 bg-black/60 px-4 text-sm text-white outline-none"
                     >
-                      <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-                        <p className="font-medium text-white">{model.name}</p>
-                        <p className="text-xs text-white/45">{formatModelMeta(model)}</p>
-                      </div>
-                    </div>
-                  ))}
+                      <option value="coding">Coding</option>
+                      <option value="general">General</option>
+                    </select>
+                    <p className="text-xs text-white/55">
+                      `Coding` fokus ke soal dan debugging kode. `General` lebih fleksibel seperti chatbot umum, tapi tetap bisa bantu coding.
+                    </p>
+                  </div>
+                  <div className="flex-1 space-y-2">
+                    <label className="app-section-title text-white" htmlFor="ollamaHost">
+                      Ollama Host
+                    </label>
+                    <Input
+                      id="ollamaHost"
+                      value={ollamaHost}
+                      onChange={(e) => setOllamaHost(e.target.value)}
+                      placeholder="http://localhost:11434"
+                      className="h-11 rounded-2xl border-white/10 bg-black/50 text-white"
+                    />
+                    <p className="text-xs text-white/55">
+                      Gunakan host Ollama lokal Anda. Default-nya{" "}
+                      <span className="font-mono">http://localhost:11434</span>.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-11 rounded-2xl border-white/10 bg-white/[0.03] text-white hover:bg-white/5"
+                    onClick={() => loadOllamaModels(ollamaHost)}
+                    disabled={isRefreshingModels}
+                  >
+                    {isRefreshingModels ? "Refreshing..." : "Refresh Models"}
+                  </Button>
                 </div>
-              )}
-            </div>
 
-            <div className="space-y-4 rounded-[1.5rem] border border-white/10 bg-white/[0.03] p-5">
-              <div>
-                <p className="app-section-title text-white">Model Selection</p>
-                <p className="mt-2 text-sm text-white/60">
-                  Setiap tahap memakai model lokal yang dipilih dari daftar Ollama Anda.
-                </p>
+                <div className="mt-4 rounded-2xl border border-white/10 bg-black/25 px-4 py-3 text-sm text-white/75">
+                  {connectionMessage || "Periksa koneksi ke Ollama untuk memuat model lokal."}
+                </div>
               </div>
 
-              {MODEL_FIELDS.map((field) => {
-                const value =
-                  field.key === "extractionModel"
-                    ? extractionModel
-                    : field.key === "solutionModel"
-                      ? solutionModel
-                      : debuggingModel
+              <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+                <div className="space-y-4 rounded-[1.5rem] border border-white/10 bg-white/[0.03] p-5">
+                  <div>
+                    <p className="app-section-title text-white">Installed Local Models</p>
+                    <p className="mt-2 text-sm text-white/60">
+                      Daftar ini diambil langsung dari Ollama lokal Anda.
+                    </p>
+                  </div>
 
-                const setValue =
-                  field.key === "extractionModel"
-                    ? setExtractionModel
-                    : field.key === "solutionModel"
-                      ? setSolutionModel
-                      : setDebuggingModel
+                  {models.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-white/10 bg-black/20 p-5 text-sm text-white/60">
+                      Belum ada model yang terbaca. Jalankan Ollama lalu install model, misalnya{" "}
+                      <span className="ml-1 font-mono text-white/85">
+                        ollama pull llama3.2-vision:11b
+                      </span>
+                      .
+                    </div>
+                  ) : (
+                    <div className="grid gap-3">
+                      {models.map((model) => (
+                        <div
+                          key={model.name}
+                          className="rounded-2xl border border-white/8 bg-black/20 px-4 py-3"
+                        >
+                          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                            <p className="font-medium text-white">{model.name}</p>
+                            <p className="text-xs text-white/45">{formatModelMeta(model)}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-4 rounded-[1.5rem] border border-white/10 bg-white/[0.03] p-5">
+                  <div>
+                    <p className="app-section-title text-white">Model Selection</p>
+                    <p className="mt-2 text-sm text-white/60">
+                      Setiap tahap memakai model lokal yang dipilih dari daftar Ollama Anda.
+                    </p>
+                  </div>
+
+                  {MODEL_FIELDS.map((field) => {
+                    const value =
+                      field.key === "extractionModel"
+                        ? extractionModel
+                        : field.key === "solutionModel"
+                          ? solutionModel
+                          : debuggingModel
+
+                    const setValue =
+                      field.key === "extractionModel"
+                        ? setExtractionModel
+                        : field.key === "solutionModel"
+                          ? setSolutionModel
+                          : setDebuggingModel
+
+                    return (
+                      <div key={field.key} className="rounded-2xl border border-white/8 bg-black/20 p-4">
+                        <label className="mb-1 block text-sm font-medium text-white">{field.title}</label>
+                        <p className="mb-3 text-xs text-white/55">{field.description}</p>
+                        <select
+                          value={value}
+                          onChange={(e) => setValue(e.target.value)}
+                          className="w-full rounded-2xl border border-white/10 bg-black/60 px-4 py-3 text-sm text-white outline-none"
+                          disabled={models.length === 0}
+                        >
+                          <option value="" disabled>
+                            {models.length === 0 ? "No local model available" : "Choose a local model"}
+                          </option>
+                          {models.map((model) => (
+                            <option key={model.name} value={model.name}>
+                              {model.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="rounded-[1.5rem] border border-white/10 bg-white/[0.03] p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <p className="app-section-title text-white">Settings Layer</p>
+                <p className="mt-2 text-sm text-white/60">
+                  Pilih ukuran favorit untuk jendela aplikasi. Setting ini dipakai saat startup
+                  dan menjadi ukuran minimum saat tampilan menyesuaikan konten.
+                </p>
+              </div>
+              <div className="rounded-full border border-white/10 bg-black/20 px-3 py-1 text-xs text-white/70">
+                {selectedWindowPreset}
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {WINDOW_SIZE_PRESETS.map((preset) => {
+                const isSelected =
+                  preset.width === preferredWindowWidth &&
+                  preset.height === preferredWindowHeight
 
                 return (
-                  <div key={field.key} className="rounded-2xl border border-white/8 bg-black/20 p-4">
-                    <label className="mb-1 block text-sm font-medium text-white">{field.title}</label>
-                    <p className="mb-3 text-xs text-white/55">{field.description}</p>
-                    <select
-                      value={value}
-                      onChange={(e) => setValue(e.target.value)}
-                      className="w-full rounded-2xl border border-white/10 bg-black/60 px-4 py-3 text-sm text-white outline-none"
-                      disabled={models.length === 0}
-                    >
-                      <option value="" disabled>
-                        {models.length === 0 ? "No local model available" : "Choose a local model"}
-                      </option>
-                      {models.map((model) => (
-                        <option key={model.name} value={model.name}>
-                          {model.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <button
+                    key={`${preset.width}x${preset.height}`}
+                    type="button"
+                    onClick={() => {
+                      setPreferredWindowWidth(preset.width)
+                      setPreferredWindowHeight(preset.height)
+                    }}
+                    className={`rounded-2xl border px-4 py-3 text-left transition ${
+                      isSelected
+                        ? "border-cyan-200/30 bg-cyan-200/12 text-white"
+                        : "border-white/10 bg-black/20 text-white/75 hover:bg-white/5"
+                    }`}
+                  >
+                    <div className="text-sm font-medium">{preset.label}</div>
+                    <div className="mt-1 text-xs text-white/55">
+                      {preset.width} x {preset.height}
+                    </div>
+                  </button>
                 )
               })}
+            </div>
+
+            <div className="mt-5 rounded-2xl border border-white/8 bg-black/20 p-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-sm font-medium text-white">Debug Menu</p>
+                  <p className="mt-1 text-xs text-white/55">
+                    Sembunyikan tombol/menu debug dari Solution View tanpa mematikan fungsinya.
+                  </p>
+                </div>
+                <select
+                  value={debugMenuEnabled ? "on" : "off"}
+                  onChange={(e) => setDebugMenuEnabled(e.target.value === "on")}
+                  className="w-full rounded-2xl border border-white/10 bg-black/60 px-4 py-3 text-sm text-white outline-none sm:w-36"
+                >
+                  <option value="off">Off</option>
+                  <option value="on">On</option>
+                </select>
+              </div>
             </div>
           </div>
 

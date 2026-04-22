@@ -14,12 +14,16 @@ const DEFAULT_OLLAMA_TEXT_MODEL = "qwen2.5-coder:7b";
 interface Config {
   apiKey: string;
   apiProvider: ApiProvider;
+  assistantMode: "coding" | "general";
   extractionModel: string;
   solutionModel: string;
   debuggingModel: string;
+  debugMenuEnabled: boolean;
   ollamaHost: string;
   language: string;
   opacity: number;
+  preferredWindowWidth: number;
+  preferredWindowHeight: number;
 }
 
 interface OllamaTagsResponse {
@@ -35,12 +39,16 @@ export class ConfigHelper extends EventEmitter {
   private defaultConfig: Config = {
     apiKey: "",
     apiProvider: "ollama",
+    assistantMode: "coding",
     extractionModel: DEFAULT_OLLAMA_VISION_MODEL,
     solutionModel: DEFAULT_OLLAMA_TEXT_MODEL,
     debuggingModel: DEFAULT_OLLAMA_VISION_MODEL,
+    debugMenuEnabled: false,
     ollamaHost: DEFAULT_OLLAMA_HOST,
     language: "python",
-    opacity: 1.0
+    opacity: 1.0,
+    preferredWindowWidth: 800,
+    preferredWindowHeight: 600
   };
 
   constructor() {
@@ -100,14 +108,44 @@ export class ConfigHelper extends EventEmitter {
     return trimmedHost.replace(/\/+$/, "");
   }
 
+  private sanitizeWindowDimension(value: number | undefined, fallback: number): number {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      return fallback;
+    }
+
+    return Math.round(Math.max(550, Math.min(1600, value)));
+  }
+
+  private sanitizeOpacity(value: number | undefined, fallback: number): number {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      return fallback;
+    }
+
+    return Math.min(1, Math.max(0.1, Number(value.toFixed(2))));
+  }
+
   public loadConfig(): Config {
     try {
       if (fs.existsSync(this.configPath)) {
         const configData = fs.readFileSync(this.configPath, 'utf8');
         const config = JSON.parse(configData);
         config.apiProvider = "ollama";
+        config.assistantMode =
+          config.assistantMode === "general" ? "general" : "coding";
 
         config.ollamaHost = this.normalizeOllamaHost(config.ollamaHost);
+        config.preferredWindowWidth = this.sanitizeWindowDimension(
+          config.preferredWindowWidth,
+          this.defaultConfig.preferredWindowWidth
+        );
+        config.preferredWindowHeight = this.sanitizeWindowDimension(
+          config.preferredWindowHeight,
+          this.defaultConfig.preferredWindowHeight
+        );
+        config.opacity = this.sanitizeOpacity(
+          config.opacity,
+          this.defaultConfig.opacity
+        );
         
         // Sanitize model selections to ensure only allowed models are used
         if (config.extractionModel) {
@@ -161,9 +199,34 @@ export class ConfigHelper extends EventEmitter {
       const provider: ApiProvider = "ollama";
       updates.apiProvider = "ollama";
       updates.apiKey = "";
+      if (updates.assistantMode !== undefined) {
+        updates.assistantMode =
+          updates.assistantMode === "general" ? "general" : "coding";
+      }
 
       if (updates.ollamaHost !== undefined) {
         updates.ollamaHost = this.normalizeOllamaHost(updates.ollamaHost);
+      }
+      if (updates.preferredWindowWidth !== undefined) {
+        updates.preferredWindowWidth = this.sanitizeWindowDimension(
+          updates.preferredWindowWidth,
+          currentConfig.preferredWindowWidth
+        );
+      }
+      if (updates.preferredWindowHeight !== undefined) {
+        updates.preferredWindowHeight = this.sanitizeWindowDimension(
+          updates.preferredWindowHeight,
+          currentConfig.preferredWindowHeight
+        );
+      }
+      if (updates.debugMenuEnabled !== undefined) {
+        updates.debugMenuEnabled = Boolean(updates.debugMenuEnabled);
+      }
+      if (updates.opacity !== undefined) {
+        updates.opacity = this.sanitizeOpacity(
+          updates.opacity,
+          currentConfig.opacity
+        );
       }
       
       // Sanitize model selections in the updates
@@ -185,7 +248,10 @@ export class ConfigHelper extends EventEmitter {
       if (updates.apiKey !== undefined || updates.apiProvider !== undefined || 
           updates.extractionModel !== undefined || updates.solutionModel !== undefined || 
           updates.debuggingModel !== undefined || updates.ollamaHost !== undefined ||
-          updates.language !== undefined) {
+          updates.debugMenuEnabled !== undefined ||
+          updates.language !== undefined ||
+          updates.preferredWindowWidth !== undefined ||
+          updates.preferredWindowHeight !== undefined) {
         this.emit('config-updated', newConfig);
       }
       
@@ -219,15 +285,14 @@ export class ConfigHelper extends EventEmitter {
    */
   public getOpacity(): number {
     const config = this.loadConfig();
-    return config.opacity !== undefined ? config.opacity : 1.0;
+    return this.sanitizeOpacity(config.opacity, this.defaultConfig.opacity);
   }
 
   /**
    * Set the window opacity value
    */
   public setOpacity(opacity: number): void {
-    // Ensure opacity is between 0.1 and 1.0
-    const validOpacity = Math.min(1.0, Math.max(0.1, opacity));
+    const validOpacity = this.sanitizeOpacity(opacity, this.defaultConfig.opacity);
     this.updateConfig({ opacity: validOpacity });
   }  
   

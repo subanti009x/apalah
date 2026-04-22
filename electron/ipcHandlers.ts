@@ -115,7 +115,7 @@ export function initializeIpcHandlers(deps: IIpcHandlerDeps): void {
   })
 
   // Screenshot processing handlers
-  ipcMain.handle("process-screenshots", async (_event, payload?: { userText?: string }) => {
+  ipcMain.handle("process-screenshots", async (_event, payload?: { userText?: string; mode?: "solve" | "debug" }) => {
     // Check for API key before processing
     if (!configHelper.hasApiKey()) {
       const mainWindow = deps.getMainWindow();
@@ -125,7 +125,7 @@ export function initializeIpcHandlers(deps: IIpcHandlerDeps): void {
       return;
     }
     
-    await deps.processingHelper?.processScreenshots(payload?.userText)
+    await deps.processingHelper?.processScreenshots(payload?.userText, payload?.mode)
     return { success: true }
   })
 
@@ -269,7 +269,7 @@ export function initializeIpcHandlers(deps: IIpcHandlerDeps): void {
   })
 
   // Process screenshot handlers
-  ipcMain.handle("trigger-process-screenshots", async (_event, payload?: { userText?: string }) => {
+  ipcMain.handle("trigger-process-screenshots", async (_event, payload?: { userText?: string; mode?: "solve" | "debug" }) => {
     try {
       // Check for API key before processing
       if (!configHelper.hasApiKey()) {
@@ -280,7 +280,7 @@ export function initializeIpcHandlers(deps: IIpcHandlerDeps): void {
         return { success: false, error: "API key required" };
       }
       
-      await deps.processingHelper?.processScreenshots(payload?.userText)
+      await deps.processingHelper?.processScreenshots(payload?.userText, payload?.mode)
       return { success: true }
     } catch (error) {
       console.error("Error processing screenshots:", error)
@@ -364,6 +364,26 @@ export function initializeIpcHandlers(deps: IIpcHandlerDeps): void {
     } catch (error) {
       console.error("Error moving window down:", error)
       return { error: "Failed to move window down" }
+    }
+  })
+
+  ipcMain.handle("decrease-window-opacity", () => {
+    try {
+      const opacity = deps.decreaseWindowOpacity()
+      return { success: opacity !== null, opacity }
+    } catch (error) {
+      console.error("Error decreasing window opacity:", error)
+      return { success: false, error: "Failed to decrease window opacity" }
+    }
+  })
+
+  ipcMain.handle("increase-window-opacity", () => {
+    try {
+      const opacity = deps.increaseWindowOpacity()
+      return { success: opacity !== null, opacity }
+    } catch (error) {
+      console.error("Error increasing window opacity:", error)
+      return { success: false, error: "Failed to increase window opacity" }
     }
   })
   

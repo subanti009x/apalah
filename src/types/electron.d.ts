@@ -22,9 +22,37 @@ export interface ElectronAPI {
       debuggingFrequency: "low" | "medium" | "high"
     }
     longTermSummary: string
+    personalFacts?: {
+      userName: string | null
+    }
+    modeInsights?: {
+      coding: {
+        preferences: {
+          preferredLanguage: string | null
+          explanationStyle: "concise" | "balanced" | "detailed"
+          inputStyle: "text-heavy" | "screenshot-heavy" | "mixed"
+          responseTraits: string[]
+          commonTopics: string[]
+          debuggingFrequency: "low" | "medium" | "high"
+        }
+        longTermSummary: string
+      }
+      general: {
+        preferences: {
+          preferredLanguage: string | null
+          explanationStyle: "concise" | "balanced" | "detailed"
+          inputStyle: "text-heavy" | "screenshot-heavy" | "mixed"
+          responseTraits: string[]
+          commonTopics: string[]
+          debuggingFrequency: "low" | "medium" | "high"
+        }
+        longTermSummary: string
+      }
+    }
     history: Array<{
       id: string
       type: "solve" | "debug"
+      mode?: "coding" | "general"
       createdAt: string
       userInput: string
       language?: string | null
@@ -37,22 +65,30 @@ export interface ElectronAPI {
   getConfig: () => Promise<{
     apiKey: string
     apiProvider: "ollama"
+    assistantMode?: "coding" | "general"
     extractionModel: string
     solutionModel: string
     debuggingModel: string
+    debugMenuEnabled?: boolean
     ollamaHost: string
     language?: string
     opacity?: number
+    preferredWindowWidth?: number
+    preferredWindowHeight?: number
   }>
   updateConfig: (config: {
     apiKey?: string
     apiProvider?: "ollama"
+    assistantMode?: "coding" | "general"
     extractionModel?: string
     solutionModel?: string
     debuggingModel?: string
+    debugMenuEnabled?: boolean
     ollamaHost?: string
     language?: string
     opacity?: number
+    preferredWindowWidth?: number
+    preferredWindowHeight?: number
   }) => Promise<boolean>
   checkApiKey: () => Promise<boolean>
   getOllamaModels: (ollamaHost?: string) => Promise<{
@@ -106,13 +142,15 @@ export interface ElectronAPI {
   focusMainWindow: () => Promise<{ success: boolean; error?: string }>
   toggleMainWindow: () => Promise<{ success: boolean; error?: string }>
   triggerScreenshot: () => Promise<{ success: boolean; error?: string }>
-  triggerProcessScreenshots: (payload?: { userText?: string }) => Promise<{ success: boolean; error?: string }>
+  triggerProcessScreenshots: (payload?: { userText?: string; mode?: "solve" | "debug" }) => Promise<{ success: boolean; error?: string }>
   terminateProcessing: () => Promise<{ success: boolean; error?: string }>
   triggerReset: () => Promise<{ success: boolean; error?: string }>
   triggerMoveLeft: () => Promise<{ success: boolean; error?: string }>
   triggerMoveRight: () => Promise<{ success: boolean; error?: string }>
   triggerMoveUp: () => Promise<{ success: boolean; error?: string }>
   triggerMoveDown: () => Promise<{ success: boolean; error?: string }>
+  decreaseWindowOpacity: () => Promise<{ success: boolean; opacity?: number | null; error?: string }>
+  increaseWindowOpacity: () => Promise<{ success: boolean; opacity?: number | null; error?: string }>
   onSubscriptionUpdated: (callback: () => void) => () => void
   onSubscriptionPortalClosed: (callback: () => void) => () => void
   startUpdate: () => Promise<{ success: boolean; error?: string }>
@@ -129,6 +167,11 @@ export interface ElectronAPI {
   onDeleteAllScreenshots: (callback: () => void) => () => void
   onClearTextInput: (callback: () => void) => () => void
   onProcessCurrentInput: (callback: () => void) => () => void
+  onFocusPromptInput: (callback: () => void) => () => void
+  onWindowOpacityUpdated: (
+    callback: (data: { opacity: number }) => void
+  ) => () => void
+  onScrollContent: (callback: (data: { deltaY: number }) => void) => () => void
 }
 
 declare global {

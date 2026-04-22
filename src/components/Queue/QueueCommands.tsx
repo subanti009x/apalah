@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { createRoot } from "react-dom/client"
 
 import { useToast } from "../../contexts/toast"
@@ -15,6 +16,7 @@ interface QueueCommandsProps {
   onProcess?: () => Promise<void> | void
   onClearTextInput?: () => void
   onDeleteAllScreenshots?: () => Promise<void> | void
+  onOpenSettings?: (section?: "ollama" | "layer") => void
 }
 
 const QueueCommands: React.FC<QueueCommandsProps> = ({
@@ -26,9 +28,16 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
   canProcess = false,
   onProcess,
   onClearTextInput,
-  onDeleteAllScreenshots
+  onDeleteAllScreenshots,
+  onOpenSettings
 }) => {
   const [isTooltipVisible, setIsTooltipVisible] = useState(false)
+  const [assistantMode, setAssistantMode] = useState<"coding" | "general">("coding")
+  const [debugMenuEnabled, setDebugMenuEnabled] = useState(false)
+  const [tooltipPlacement, setTooltipPlacement] = useState<"top" | "bottom">("bottom")
+  const [tooltipStyle, setTooltipStyle] = useState<React.CSSProperties>({})
+  const menuRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const tooltipRef = useRef<HTMLDivElement>(null)
   const { showToast } = useToast()
 
@@ -69,12 +78,86 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
   }
 
   useEffect(() => {
-    let tooltipHeight = 0
-    if (tooltipRef.current && isTooltipVisible) {
-      tooltipHeight = tooltipRef.current.offsetHeight + 10
-    }
-    onTooltipVisibilityChange(isTooltipVisible, tooltipHeight)
+    onTooltipVisibilityChange(isTooltipVisible, 0)
   }, [isTooltipVisible, onTooltipVisibilityChange])
+
+  useEffect(() => {
+    if (!isTooltipVisible) return
+
+    window.electronAPI
+      .getConfig()
+      .then((config) => {
+        setAssistantMode(config.assistantMode === "general" ? "general" : "coding")
+        setDebugMenuEnabled(Boolean(config.debugMenuEnabled))
+      })
+      .catch((error) => {
+        console.error("Failed to load dropdown settings:", error)
+      })
+
+    const updatePlacement = () => {
+      const triggerRect = triggerRef.current?.getBoundingClientRect()
+      const tooltipHeight = tooltipRef.current?.offsetHeight ?? 0
+      const tooltipWidth = tooltipRef.current?.offsetWidth ?? 0
+      if (!triggerRect || tooltipHeight === 0 || tooltipWidth === 0) return
+
+      const spaceBelow = window.innerHeight - triggerRect.bottom
+      const spaceAbove = triggerRect.top
+      const shouldOpenTop =
+        spaceBelow < tooltipHeight + 24 && spaceAbove > spaceBelow
+
+      const nextPlacement = shouldOpenTop ? "top" : "bottom"
+      const top = shouldOpenTop
+        ? Math.max(12, triggerRect.top - tooltipHeight - 12)
+        : Math.min(window.innerHeight - tooltipHeight - 12, triggerRect.bottom + 12)
+      const left = Math.max(
+        12,
+        Math.min(window.innerWidth - tooltipWidth - 12, triggerRect.right - tooltipWidth)
+      )
+
+      setTooltipPlacement(nextPlacement)
+      setTooltipStyle({
+        position: "fixed",
+        top,
+        left,
+        zIndex: 10030
+      })
+    }
+
+    updatePlacement()
+    const frame = window.requestAnimationFrame(updatePlacement)
+    window.addEventListener("resize", updatePlacement)
+    window.addEventListener("scroll", updatePlacement, true)
+
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.removeEventListener("resize", updatePlacement)
+      window.removeEventListener("scroll", updatePlacement, true)
+    }
+  }, [isTooltipVisible])
+
+  useEffect(() => {
+    if (!isTooltipVisible) return
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return
+      if (tooltipRef.current?.contains(event.target as Node)) return
+      setIsTooltipVisible(false)
+    }
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsTooltipVisible(false)
+      }
+    }
+
+    document.addEventListener("mousedown", handlePointerDown)
+    document.addEventListener("keydown", handleEscape)
+
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown)
+      document.removeEventListener("keydown", handleEscape)
+    }
+  }, [isTooltipVisible])
 
   const handleSignOut = async () => {
     try {
@@ -93,6 +176,41 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
     } catch (err) {
       console.error("Error logging out:", err)
       showToast("Error", "Failed to log out", "error")
+    }
+  }
+
+  const handleOpenSettings = (section: "ollama" | "layer") => {
+    setIsTooltipVisible(false)
+    onOpenSettings?.(section)
+  }
+
+  const handleToggleAssistantMode = async () => {
+    const nextMode = assistantMode === "coding" ? "general" : "coding"
+
+    try {
+      await window.electronAPI.updateConfig({
+        assistantMode: nextMode
+      })
+      setAssistantMode(nextMode)
+      showToast("Success", `Assistant Mode: ${nextMode}`, "success")
+    } catch (error) {
+      console.error("Failed to update assistant mode:", error)
+      showToast("Error", "Failed to update assistant mode", "error")
+    }
+  }
+
+  const handleToggleDebugMenu = async () => {
+    const nextValue = !debugMenuEnabled
+
+    try {
+      await window.electronAPI.updateConfig({
+        debugMenuEnabled: nextValue
+      })
+      setDebugMenuEnabled(nextValue)
+      showToast("Success", `Debug Menu: ${nextValue ? "On" : "Off"}`, "success")
+    } catch (error) {
+      console.error("Failed to update debug menu setting:", error)
+      showToast("Error", "Failed to update debug menu setting", "error")
     }
   }
 
@@ -165,11 +283,17 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
           <div className="mx-1 hidden h-12 w-px self-center bg-white/12 lg:block" />
 
           <div
+            ref={menuRef}
             className="relative inline-block"
-            onMouseEnter={() => setIsTooltipVisible(true)}
-            onMouseLeave={() => setIsTooltipVisible(false)}
           >
-            <div className="flex h-4 w-4 cursor-pointer items-center justify-center text-white/70 transition-colors hover:text-white/90">
+            <button
+              ref={triggerRef}
+              type="button"
+              aria-expanded={isTooltipVisible}
+              aria-label="Open shortcuts and settings menu"
+              onClick={() => setIsTooltipVisible((visible) => !visible)}
+              className="flex h-4 w-4 items-center justify-center text-white/70 transition-colors hover:text-white/90"
+            >
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 viewBox="0 0 24 24"
@@ -183,25 +307,27 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                 <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l-.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
                 <circle cx="12" cy="12" r="3" />
               </svg>
-            </div>
+            </button>
 
-            {isTooltipVisible && (
-              <div
-                ref={tooltipRef}
-                className="absolute left-1/2 top-full z-[100] mt-3 w-[min(22rem,calc(100vw-2rem))] -translate-x-1/2"
-                style={{ zIndex: 100 }}
-              >
-                <div className="absolute -top-2 right-0 h-2 w-full" />
-                <div className="rounded-3xl border border-white/10 bg-[rgba(7,13,24,0.94)] p-4 text-xs text-white/90 shadow-[0_24px_60px_rgba(0,0,0,0.42)] backdrop-blur-xl">
-                  <div className="space-y-4">
-                    <h3 className="truncate font-medium">Keyboard Shortcuts</h3>
-                    <div className="space-y-3">
+            {isTooltipVisible &&
+              createPortal(
+                <div
+                  ref={tooltipRef}
+                  className="w-[min(24rem,calc(100vw-2rem))]"
+                  style={tooltipStyle}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="max-h-[min(32rem,calc(100vh-7rem))] overflow-y-auto rounded-3xl border border-white/10 bg-[rgba(7,13,24,0.96)] p-4 text-xs text-white/90 shadow-[0_24px_60px_rgba(0,0,0,0.42)] backdrop-blur-xl">
+                    <div className="space-y-4">
+                      <h3 className="font-medium text-white">Keyboard Shortcuts</h3>
+                      <div className="space-y-3">
                       <div
                         className="cursor-pointer rounded px-2 py-1.5 transition-colors hover:bg-white/10"
                         onClick={() => window.electronAPI.toggleMainWindow()}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="truncate">Focus App</span>
+                          <span>Focus App</span>
                           <div className="flex flex-shrink-0 gap-1">
                             <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] leading-none">
                               {COMMAND_KEY}
@@ -211,7 +337,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                             </span>
                           </div>
                         </div>
-                        <p className="mt-1 truncate text-[10px] leading-relaxed text-white/70">
+                        <p className="mt-1 text-[10px] leading-relaxed text-white/70">
                           Bring the app to the front and focus it.
                         </p>
                       </div>
@@ -232,7 +358,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                         }}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="truncate">Toggle Window</span>
+                          <span>Toggle Window</span>
                           <div className="flex flex-shrink-0 gap-1">
                             <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] leading-none">
                               {COMMAND_KEY}
@@ -242,7 +368,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                             </span>
                           </div>
                         </div>
-                        <p className="mt-1 truncate text-[10px] leading-relaxed text-white/70">
+                        <p className="mt-1 text-[10px] leading-relaxed text-white/70">
                           Show or hide this window.
                         </p>
                       </div>
@@ -263,7 +389,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                         }}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="truncate">Take Screenshot</span>
+                          <span>Take Screenshot</span>
                           <div className="flex flex-shrink-0 gap-1">
                             <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] leading-none">
                               {COMMAND_KEY}
@@ -273,7 +399,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                             </span>
                           </div>
                         </div>
-                        <p className="mt-1 truncate text-[10px] leading-relaxed text-white/70">
+                        <p className="mt-1 text-[10px] leading-relaxed text-white/70">
                           Take a screenshot of the problem description.
                         </p>
                       </div>
@@ -294,7 +420,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                         }}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="truncate">Solve</span>
+                          <span>Solve</span>
                           <div className="flex flex-shrink-0 gap-1">
                             <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] leading-none">
                               {COMMAND_KEY}
@@ -304,7 +430,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                             </span>
                           </div>
                         </div>
-                        <p className="mt-1 truncate text-[10px] leading-relaxed text-white/70">
+                        <p className="mt-1 text-[10px] leading-relaxed text-white/70">
                           {canProcess
                             ? "Generate a solution based on screenshots and/or typed prompt."
                             : "Add a screenshot or type a prompt first."}
@@ -326,7 +452,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                         }}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="truncate">Terminate Processing</span>
+                          <span>Terminate Processing</span>
                           <div className="flex flex-shrink-0 gap-1">
                             <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] leading-none">
                               {COMMAND_KEY}
@@ -336,7 +462,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                             </span>
                           </div>
                         </div>
-                        <p className="mt-1 truncate text-[10px] leading-relaxed text-white/70">
+                        <p className="mt-1 text-[10px] leading-relaxed text-white/70">
                           Stop the current model request immediately.
                         </p>
                       </div>
@@ -348,7 +474,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                         }}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="truncate">Clear Text Input</span>
+                          <span>Clear Text Input</span>
                           <div className="flex flex-shrink-0 gap-1">
                             <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] leading-none">
                               {COMMAND_KEY}
@@ -358,7 +484,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                             </span>
                           </div>
                         </div>
-                        <p className="mt-1 truncate text-[10px] leading-relaxed text-white/70">
+                        <p className="mt-1 text-[10px] leading-relaxed text-white/70">
                           Clear the typed prompt without removing screenshots.
                         </p>
                       </div>
@@ -379,7 +505,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                         }}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="truncate">Delete All Screenshots</span>
+                          <span>Delete All Screenshots</span>
                           <div className="flex flex-shrink-0 gap-1">
                             <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] leading-none">
                               {COMMAND_KEY}
@@ -389,7 +515,7 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                             </span>
                           </div>
                         </div>
-                        <p className="mt-1 truncate text-[10px] leading-relaxed text-white/70">
+                        <p className="mt-1 text-[10px] leading-relaxed text-white/70">
                           {screenshotCount > 0
                             ? "Remove every screenshot from the current queue."
                             : "No screenshots to delete."}
@@ -437,9 +563,36 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                           <span>Ollama Settings</span>
                           <button
                             className="rounded bg-white/10 px-2 py-1 text-[11px] hover:bg-white/20"
-                            onClick={() => window.electronAPI.openSettingsPortal()}
+                            onClick={() => handleOpenSettings("ollama")}
                           >
                             Settings
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between text-[13px] font-medium text-white/90">
+                          <span>Settings Layer</span>
+                          <button
+                            className="rounded bg-white/10 px-2 py-1 text-[11px] hover:bg-white/20"
+                            onClick={() => handleOpenSettings("layer")}
+                          >
+                            Settings
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between text-[13px] font-medium text-white/90">
+                          <span>Assistant Mode</span>
+                          <button
+                            className="rounded bg-white/10 px-2 py-1 text-[11px] uppercase hover:bg-white/20"
+                            onClick={handleToggleAssistantMode}
+                          >
+                            {assistantMode}
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between text-[13px] font-medium text-white/90">
+                          <span>Debug Menu</span>
+                          <button
+                            className="rounded bg-white/10 px-2 py-1 text-[11px] uppercase hover:bg-white/20"
+                            onClick={handleToggleDebugMenu}
+                          >
+                            {debugMenuEnabled ? "On" : "Off"}
                           </button>
                         </div>
                       </div>
@@ -469,8 +622,9 @@ const QueueCommands: React.FC<QueueCommandsProps> = ({
                     </div>
                   </div>
                 </div>
-              </div>
-            )}
+                </div>,
+                document.body
+              )}
           </div>
         </div>
       </div>

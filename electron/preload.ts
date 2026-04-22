@@ -169,7 +169,7 @@ const electronAPI = {
   // External URL handler
   openLink: (url: string) => shell.openExternal(url),
   triggerScreenshot: () => ipcRenderer.invoke("trigger-screenshot"),
-  triggerProcessScreenshots: (payload?: { userText?: string }) =>
+  triggerProcessScreenshots: (payload?: { userText?: string; mode?: "solve" | "debug" }) =>
     ipcRenderer.invoke("trigger-process-screenshots", payload),
   terminateProcessing: () => ipcRenderer.invoke("terminate-processing"),
   triggerReset: () => ipcRenderer.invoke("trigger-reset"),
@@ -177,6 +177,8 @@ const electronAPI = {
   triggerMoveRight: () => ipcRenderer.invoke("trigger-move-right"),
   triggerMoveUp: () => ipcRenderer.invoke("trigger-move-up"),
   triggerMoveDown: () => ipcRenderer.invoke("trigger-move-down"),
+  decreaseWindowOpacity: () => ipcRenderer.invoke("decrease-window-opacity"),
+  increaseWindowOpacity: () => ipcRenderer.invoke("increase-window-opacity"),
   onSubscriptionUpdated: (callback: () => void) => {
     const subscription = () => callback()
     ipcRenderer.on("subscription-updated", subscription)
@@ -232,6 +234,7 @@ const electronAPI = {
   updateConfig: (config: {
     apiKey?: string;
     apiProvider?: "openai" | "gemini" | "anthropic" | "ollama";
+    assistantMode?: "coding" | "general";
     extractionModel?: string;
     solutionModel?: string;
     debuggingModel?: string;
@@ -282,6 +285,27 @@ const electronAPI = {
     ipcRenderer.on("process-current-input", subscription)
     return () => {
       ipcRenderer.removeListener("process-current-input", subscription)
+    }
+  },
+  onFocusPromptInput: (callback: () => void) => {
+    const subscription = () => callback()
+    ipcRenderer.on("focus-prompt-input", subscription)
+    return () => {
+      ipcRenderer.removeListener("focus-prompt-input", subscription)
+    }
+  },
+  onWindowOpacityUpdated: (callback: (data: { opacity: number }) => void) => {
+    const subscription = (_: any, data: { opacity: number }) => callback(data)
+    ipcRenderer.on("window-opacity-updated", subscription)
+    return () => {
+      ipcRenderer.removeListener("window-opacity-updated", subscription)
+    }
+  },
+  onScrollContent: (callback: (data: { deltaY: number }) => void) => {
+    const subscription = (_: any, data: { deltaY: number }) => callback(data)
+    ipcRenderer.on("scroll-content", subscription)
+    return () => {
+      ipcRenderer.removeListener("scroll-content", subscription)
     }
   }
 }

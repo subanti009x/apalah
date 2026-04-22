@@ -9,6 +9,8 @@ import { Screenshot } from "../types/screenshots"
 import { ComplexitySection, ContentSection } from "./Solutions"
 import { useToast } from "../contexts/toast"
 
+const BOTTOM_SCROLL_THRESHOLD = 48
+
 const CodeSection = ({
   title,
   code,
@@ -110,6 +112,33 @@ const Debug: React.FC<DebugProps> = ({
 
   const queryClient = useQueryClient()
   const contentRef = useRef<HTMLDivElement>(null)
+  const scrollFrameRef = useRef<number | null>(null)
+  const shouldStickToBottomRef = useRef(true)
+
+  const updateStickToBottom = (element: HTMLDivElement | null) => {
+    if (!element) return
+
+    const distanceFromBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight
+    shouldStickToBottomRef.current = distanceFromBottom <= BOTTOM_SCROLL_THRESHOLD
+  }
+
+  const scheduleScrollToBottom = () => {
+    const element = contentRef.current
+    if (!element) return
+
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current)
+    }
+
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      element.scrollTo({
+        top: element.scrollHeight,
+        behavior: "auto"
+      })
+      scrollFrameRef.current = null
+    })
+  }
 
   useEffect(() => {
     // Try to get the new solution data from cache first
@@ -172,11 +201,13 @@ const Debug: React.FC<DebugProps> = ({
         })
       }),
       window.electronAPI.onDebugStream((data) => {
+        shouldStickToBottomRef.current = shouldStickToBottomRef.current || !data.content
         setStreamingDebug(data.content || "")
         setDebugAnalysis(data.content || "")
       }),
       window.electronAPI.onDebugSuccess((data) => {
         console.log("Debug success event received with data:", data);
+        shouldStickToBottomRef.current = true
         queryClient.setQueryData(["new_solution"], data);
         
         // Also update local state for immediate rendering
@@ -222,6 +253,7 @@ const Debug: React.FC<DebugProps> = ({
       }),
       
       window.electronAPI.onDebugStart(() => {
+        shouldStickToBottomRef.current = true
         setIsProcessing(true)
         setStreamingDebug("")
         setDebugAnalysis(null)
@@ -259,10 +291,19 @@ const Debug: React.FC<DebugProps> = ({
     updateDimensions()
 
     return () => {
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current)
+      }
       resizeObserver.disconnect()
       cleanupFunctions.forEach((cleanup) => cleanup())
     }
   }, [queryClient, refetch, screenshots, setIsProcessing, showToast, tooltipHeight, tooltipVisible])
+
+  useEffect(() => {
+    if ((streamingDebug || debugAnalysis) && shouldStickToBottomRef.current) {
+      scheduleScrollToBottom()
+    }
+  }, [debugAnalysis, streamingDebug])
 
   const handleTooltipVisibilityChange = (visible: boolean, height: number) => {
     setTooltipVisible(visible)
@@ -314,7 +355,13 @@ const Debug: React.FC<DebugProps> = ({
   }
 
   return (
-    <div ref={contentRef} className="app-shell">
+    <div
+      ref={contentRef}
+      className="app-shell"
+      onScroll={(event) => {
+        updateStickToBottom(event.currentTarget)
+      }}
+    >
       <div className="app-surface space-y-5">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>

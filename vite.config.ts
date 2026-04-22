@@ -11,6 +11,9 @@ export default defineConfig({
       {
         // main.ts
         entry: "electron/main.ts",
+        // We launch Electron from the npm dev script. Disabling the plugin's
+        // auto-start avoids a duplicate Electron instance in development.
+        onstart() {},
         vite: {
           build: {
             outDir: "dist-electron",

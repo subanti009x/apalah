@@ -6,7 +6,7 @@ import { useToast } from '../../contexts/toast';
 interface HeaderProps {
   currentLanguage: string;
   setLanguage: (language: string) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: "ollama" | "layer") => void;
 }
 
 // Available programming languages

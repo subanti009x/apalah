@@ -59,6 +59,26 @@ interface AnthropicMessage {
     };
   }>;
 }
+
+type ProblemInfoPayload = {
+  problem_statement?: string
+  constraints?: string
+  example_input?: string
+  example_output?: string
+}
+
+type SolutionPayload = {
+  code: string
+  thoughts: string[]
+  time_complexity: string
+  space_complexity: string
+  response_mode: string
+}
+
+type FollowUpResult =
+  | { success: true; data: SolutionPayload; problemInfo?: ProblemInfoPayload | null }
+  | { success: false; error: string }
+
 export class ProcessingHelper {
   private deps: IProcessingHelperDeps
   private screenshotHelper: ScreenshotHelper
@@ -358,13 +378,18 @@ export class ProcessingHelper {
   private buildMemoryContext(
     mode: "extract" | "solve" | "debug",
     language: string,
-    options?: { userText?: string; currentProblemStatement?: string }
+    options?: {
+      userText?: string
+      currentProblemStatement?: string
+      memoryMode?: "coding" | "general"
+    }
   ): string {
     const memoryState = memoryHelper.getMemoryState()
-    const { preferences, longTermSummary } = memoryState
+    const { preferences, longTermSummary, personalFacts } = memoryState
     const relevantHistory = memoryHelper
       .getRelevantHistory({
         mode,
+        memoryMode: options?.memoryMode || "coding",
         language,
         userText: options?.userText,
         currentProblemStatement: options?.currentProblemStatement,
@@ -391,6 +416,7 @@ export class ProcessingHelper {
       `Explanation style: ${preferences.explanationStyle}`,
       `Input style: ${preferences.inputStyle}`,
       `Debugging frequency: ${preferences.debuggingFrequency}`,
+      personalFacts?.userName ? `Known user name: ${personalFacts.userName}` : "",
       preferences.responseTraits.length > 0
         ? `Helpful response traits: ${preferences.responseTraits.join(", ")}`
         : "",
@@ -420,7 +446,10 @@ export class ProcessingHelper {
       .join("\n")
   }
 
-  public async processScreenshots(userText?: string): Promise<void> {
+  public async processScreenshots(
+    userText?: string,
+    mode: "solve" | "debug" = "solve"
+  ): Promise<void> {
     const mainWindow = this.deps.getMainWindow()
     if (!mainWindow) return
 
@@ -478,9 +507,7 @@ export class ProcessingHelper {
       const screenshotQueue = this.screenshotHelper.getScreenshotQueue()
       console.log("Processing main queue screenshots:", screenshotQueue)
       
-      // Check if the queue is empty
       const normalizedUserText = userText?.trim() || "";
-
       if ((!screenshotQueue || screenshotQueue.length === 0) && !normalizedUserText) {
         console.log("No screenshots found in queue");
         mainWindow.webContents.send(this.deps.PROCESSING_EVENTS.NO_SCREENSHOTS);
@@ -522,7 +549,18 @@ export class ProcessingHelper {
           throw new Error("Failed to load screenshot data");
         }
 
-        const result = await this.processScreenshotsHelper(validScreenshots, signal, normalizedUserText)
+        const result =
+          config.assistantMode === "general"
+            ? await this.processGeneralScreenshotsHelper(
+                validScreenshots,
+                signal,
+                normalizedUserText
+              )
+            : await this.processScreenshotsHelper(
+                validScreenshots,
+                signal,
+                normalizedUserText
+              )
 
         if (!result.success) {
           console.log("Processing failed:", result.error)
@@ -549,6 +587,19 @@ export class ProcessingHelper {
         }
 
         // Only set view to solutions if processing succeeded
+        if (config.assistantMode === "general") {
+          memoryHelper.saveSolution(result.data)
+          memoryHelper.appendHistoryEntry({
+            type: "solve",
+            mode: "general",
+            userInput: normalizedUserText,
+            language: config.language || null,
+            problemInfo: this.deps.getProblemInfo(),
+            solution: result.data,
+            debug: null
+          })
+        }
+
         console.log("Setting view to solutions after successful processing")
         mainWindow.webContents.send(
           this.deps.PROCESSING_EVENTS.SOLUTION_SUCCESS,
@@ -578,8 +629,8 @@ export class ProcessingHelper {
       } finally {
         this.currentProcessingAbortController = null
       }
-    } else {
-      // view == 'solutions'
+    } else if (mode === "debug") {
+      // view == 'solutions' and explicit debug
       const extraScreenshotQueue =
         this.screenshotHelper.getExtraScreenshotQueue()
       console.log("Processing extra queue screenshots:", extraScreenshotQueue)
@@ -654,6 +705,7 @@ export class ProcessingHelper {
           memoryHelper.saveDebug(result.data)
           memoryHelper.appendHistoryEntry({
             type: "debug",
+            mode: "coding",
             userInput: "",
             language: config.language || null,
             problemInfo: this.deps.getProblemInfo(),
@@ -686,6 +738,107 @@ export class ProcessingHelper {
       } finally {
         this.currentExtraProcessingAbortController = null
       }
+    } else {
+      const normalizedUserText = userText?.trim() || ""
+      const allPaths = [
+        ...this.screenshotHelper.getScreenshotQueue(),
+        ...this.screenshotHelper.getExtraScreenshotQueue()
+      ]
+      const existingScreenshots = allPaths.filter((path) => fs.existsSync(path))
+
+      if (existingScreenshots.length === 0 && !normalizedUserText) {
+        mainWindow.webContents.send(this.deps.PROCESSING_EVENTS.NO_SCREENSHOTS)
+        return
+      }
+
+      mainWindow.webContents.send(this.deps.PROCESSING_EVENTS.INITIAL_START)
+      this.currentProcessingAbortController = new AbortController()
+      const { signal } = this.currentProcessingAbortController
+
+      try {
+        if (config.assistantMode === "general" && normalizedUserText) {
+          const immediateProblemInfo = {
+            problem_statement: normalizedUserText,
+            constraints: "",
+            example_input: "",
+            example_output: ""
+          }
+
+          this.deps.setProblemInfo(immediateProblemInfo)
+          memoryHelper.saveProblemInfo(immediateProblemInfo)
+          mainWindow.webContents.send(
+            this.deps.PROCESSING_EVENTS.PROBLEM_EXTRACTED,
+            immediateProblemInfo
+          )
+        }
+
+        const screenshots = await Promise.all(
+          existingScreenshots.map(async (path) => {
+            try {
+              return {
+                path,
+                preview: await this.screenshotHelper.getImagePreview(path),
+                data: fs.readFileSync(path).toString("base64")
+              }
+            } catch (err) {
+              console.error(`Error reading screenshot ${path}:`, err)
+              return null
+            }
+          })
+        )
+
+        const validScreenshots = screenshots.filter(Boolean)
+        const result = await this.generateFollowUpResponseHelper(
+          validScreenshots,
+          signal,
+          normalizedUserText
+        )
+
+        if (!result.success) {
+          const errorMessage =
+            "error" in result ? result.error : "Failed to process follow-up"
+          mainWindow.webContents.send(
+            this.deps.PROCESSING_EVENTS.INITIAL_SOLUTION_ERROR,
+            errorMessage
+          )
+          return
+        }
+
+        const nextProblemInfo = result.problemInfo || this.deps.getProblemInfo()
+        if (nextProblemInfo) {
+          this.deps.setProblemInfo(nextProblemInfo)
+          memoryHelper.saveProblemInfo(nextProblemInfo)
+          mainWindow.webContents.send(
+            this.deps.PROCESSING_EVENTS.PROBLEM_EXTRACTED,
+            nextProblemInfo
+          )
+        }
+
+        memoryHelper.saveSolution(result.data)
+        memoryHelper.appendHistoryEntry({
+          type: "solve",
+          mode: config.assistantMode === "general" ? "general" : "coding",
+          userInput: normalizedUserText,
+          language: config.language || null,
+          problemInfo: nextProblemInfo,
+          solution: result.data,
+          debug: null
+        })
+        this.screenshotHelper.clearExtraScreenshotQueue()
+        mainWindow.webContents.send(
+          this.deps.PROCESSING_EVENTS.SOLUTION_SUCCESS,
+          result.data
+        )
+      } catch (error: any) {
+        mainWindow.webContents.send(
+          this.deps.PROCESSING_EVENTS.INITIAL_SOLUTION_ERROR,
+          axios.isCancel(error)
+            ? "Processing was canceled by the user."
+            : error.message || "Failed to process follow-up"
+        )
+      } finally {
+        this.currentProcessingAbortController = null
+      }
     }
   }
 
@@ -703,7 +856,8 @@ export class ProcessingHelper {
       const imageDataList = screenshots.map(screenshot => screenshot.data);
       const normalizedUserText = userText?.trim() || "";
       const memoryContext = this.buildMemoryContext("extract", language, {
-        userText: normalizedUserText
+        userText: normalizedUserText,
+        memoryMode: config.assistantMode === "general" ? "general" : "coding"
       });
       
       // Update the user on progress
@@ -964,6 +1118,7 @@ export class ProcessingHelper {
           memoryHelper.saveSolution(solutionsResult.data);
           memoryHelper.appendHistoryEntry({
             type: "solve",
+            mode: config.assistantMode === "general" ? "general" : "coding",
             userInput: normalizedUserText,
             language,
             problemInfo,
@@ -1040,7 +1195,8 @@ export class ProcessingHelper {
       }
 
       const memoryContext = this.buildMemoryContext("solve", language, {
-        currentProblemStatement: problemInfo.problem_statement
+        currentProblemStatement: problemInfo.problem_statement,
+        memoryMode: config.assistantMode === "general" ? "general" : "coding"
       })
 
       // Update progress status
@@ -1314,7 +1470,8 @@ ${memoryContext}
         code: code,
         thoughts: thoughts.length > 0 ? thoughts : ["Solution approach based on efficiency and readability"],
         time_complexity: timeComplexity,
-        space_complexity: spaceComplexity
+        space_complexity: spaceComplexity,
+        response_mode: "coding"
       };
 
       return { success: true, data: formattedResponse };
@@ -1343,6 +1500,324 @@ ${memoryContext}
     }
   }
 
+  private async processGeneralScreenshotsHelper(
+    screenshots: Array<{ path: string; data: string }>,
+    signal: AbortSignal,
+    userText?: string
+  ) {
+    const mainWindow = this.deps.getMainWindow()
+    const normalizedUserText =
+      userText?.trim() || "Please describe and answer based on the attached content."
+    const problemInfo = {
+      problem_statement: normalizedUserText,
+      constraints: "",
+      example_input: "",
+      example_output: ""
+    }
+
+    this.deps.setProblemInfo(problemInfo)
+    memoryHelper.saveProblemInfo(problemInfo)
+
+    if (mainWindow) {
+      mainWindow.webContents.send(
+        this.deps.PROCESSING_EVENTS.PROBLEM_EXTRACTED,
+        problemInfo
+      )
+      this.deps.setView("solutions")
+    }
+
+    return this.generateGeneralResponseHelper(screenshots, signal, normalizedUserText)
+  }
+
+  private async generateFollowUpResponseHelper(
+    screenshots: Array<{ path: string; data: string }>,
+    signal: AbortSignal,
+    userText?: string
+  ): Promise<FollowUpResult> {
+    const config = configHelper.loadConfig()
+    const normalizedUserText =
+      userText?.trim() || "Refine the current answer using the attached screenshots."
+
+    if (config.assistantMode === "general") {
+      const generalResult = await this.generateGeneralResponseHelper(
+        screenshots,
+        signal,
+        normalizedUserText
+      )
+
+      if (!generalResult.success) {
+        return {
+          success: false,
+          error: generalResult.error || "Failed to generate follow-up response."
+        }
+      }
+
+      return {
+        success: true,
+        problemInfo: {
+          problem_statement: normalizedUserText,
+          constraints: "",
+          example_input: "",
+          example_output: ""
+        },
+        data: generalResult.data
+      }
+    }
+
+    const problemInfo = this.deps.getProblemInfo()
+    const savedSolution = memoryHelper.getMemoryState().activeSession.solution
+    const language = await this.getLanguage()
+    const mainWindow = this.deps.getMainWindow()
+    const imageDataList = screenshots.map((screenshot) => screenshot.data)
+    const memoryContext = this.buildMemoryContext("solve", language, {
+      userText: normalizedUserText,
+      currentProblemStatement: problemInfo?.problem_statement,
+      memoryMode: "coding"
+    })
+
+    const promptText = `
+You are continuing an existing coding-assistant conversation.
+
+CURRENT PROBLEM:
+${problemInfo?.problem_statement || "No stored problem statement."}
+
+CURRENT SOLUTION:
+${savedSolution?.code || "No previous solution stored."}
+
+CURRENT THOUGHTS:
+${savedSolution?.thoughts?.join("\n- ") || "No previous notes."}
+
+USER FOLLOW-UP:
+${normalizedUserText}
+
+Return the response in this format:
+1. Code: updated or confirmed code in ${language} if relevant
+2. Your Thoughts: bullet points about the update or answer
+3. Time complexity: include only if relevant to the follow-up
+4. Space complexity: include only if relevant to the follow-up
+
+If the follow-up is conceptual, answer clearly and keep the code section concise.
+
+${memoryContext}
+`
+
+    if (mainWindow) {
+      mainWindow.webContents.send("processing-status", {
+        message: "Continuing the solution with your follow-up...",
+        progress: 60
+      })
+    }
+
+    const configProvider = config.apiProvider
+    let responseContent = ""
+
+    if (configProvider === "ollama") {
+      responseContent = await this.callOllamaChatStream(
+        config,
+        config.solutionModel || "qwen2.5-coder:7b",
+        [
+          {
+            role: "system",
+            content: `You are an expert coding assistant continuing a previous conversation.\n\n${memoryContext}`
+          },
+          {
+            role: "user",
+            content: promptText,
+            ...(imageDataList.length > 0 ? { images: imageDataList } : {})
+          }
+        ],
+        signal,
+        ({ accumulated }) => {
+          if (mainWindow) {
+            mainWindow.webContents.send(this.deps.PROCESSING_EVENTS.SOLUTION_STREAM, {
+              content: accumulated
+            })
+          }
+        }
+      )
+    } else {
+      return { success: false, error: "Follow-up solve currently supports Ollama in this build." }
+    }
+
+    let updatedProblemInfo = problemInfo || {
+      problem_statement: normalizedUserText,
+      constraints: "",
+      example_input: "",
+      example_output: ""
+    }
+
+    if (configProvider === "ollama") {
+      try {
+        const updatedProblemInfoText = await this.callOllamaChat(
+          config,
+          config.extractionModel || "llama3.2-vision:11b",
+          [
+            {
+              role: "system",
+              content: [
+                "You update the canonical problem description for an ongoing coding-assistant conversation.",
+                "Return valid JSON only with: problem_statement, constraints, example_input, example_output.",
+                "Combine the previous problem with the new follow-up text and screenshots.",
+                "If the follow-up changes requirements, output the revised latest version.",
+                "If the follow-up is only a clarification, keep the original problem but enrich it with the new details.",
+                memoryContext
+              ].join("\n\n")
+            },
+            {
+              role: "user",
+              content: [
+                "Update the stored problem statement using the previous context plus this follow-up.",
+                `Previous problem statement:\n${problemInfo?.problem_statement || "No stored problem statement."}`,
+                `Previous constraints:\n${problemInfo?.constraints || "None"}`,
+                `Previous example input:\n${problemInfo?.example_input || "None"}`,
+                `Previous example output:\n${problemInfo?.example_output || "None"}`,
+                `Follow-up text:\n${normalizedUserText}`,
+                imageDataList.length > 0
+                  ? "Use the attached screenshots as additional context for the updated problem."
+                  : "No new screenshots were attached."
+              ].join("\n\n"),
+              ...(imageDataList.length > 0 ? { images: imageDataList } : {})
+            }
+          ],
+          signal,
+          "json"
+        )
+
+        const parsedProblemInfo = JSON.parse(
+          updatedProblemInfoText.replace(/```json|```/g, "").trim()
+        )
+
+        updatedProblemInfo = {
+          problem_statement:
+            parsedProblemInfo?.problem_statement ||
+            problemInfo?.problem_statement ||
+            normalizedUserText,
+          constraints:
+            parsedProblemInfo?.constraints ??
+            problemInfo?.constraints ??
+            "",
+          example_input:
+            parsedProblemInfo?.example_input ??
+            problemInfo?.example_input ??
+            "",
+          example_output:
+            parsedProblemInfo?.example_output ??
+            problemInfo?.example_output ??
+            ""
+        }
+      } catch (error) {
+        console.error("Failed to refresh problem info for follow-up:", error)
+      }
+    }
+
+    const codeMatch = responseContent.match(/```(?:\w+)?\s*([\s\S]*?)```/)
+    const code = codeMatch ? codeMatch[1].trim() : responseContent
+    const bulletPoints = responseContent.match(/(?:^|\n)\s*(?:[-*•]|\d+\.)\s*(.*)/g)
+    const thoughts = bulletPoints
+      ? bulletPoints
+          .map((point) => point.replace(/^\s*(?:[-*•]|\d+\.)\s*/, "").trim())
+          .filter(Boolean)
+      : ["Follow-up response generated from the current conversation."]
+
+    const timeMatch = responseContent.match(/Time complexity:?\s*([^\n]+)/i)
+    const spaceMatch = responseContent.match(/Space complexity:?\s*([^\n]+)/i)
+
+    return {
+      success: true,
+      problemInfo: updatedProblemInfo,
+      data: {
+        code,
+        thoughts,
+        time_complexity: timeMatch?.[1]?.trim() || "Not specifically discussed in this follow-up.",
+        space_complexity: spaceMatch?.[1]?.trim() || "Not specifically discussed in this follow-up.",
+        response_mode: "coding"
+      }
+    }
+  }
+
+  private async generateGeneralResponseHelper(
+    screenshots: Array<{ path: string; data: string }>,
+    signal: AbortSignal,
+    userText?: string
+  ) {
+    const config = configHelper.loadConfig()
+    const mainWindow = this.deps.getMainWindow()
+    const language = await this.getLanguage()
+    const normalizedUserText = userText?.trim() || "Please answer based on the attached content."
+    const imageDataList = screenshots.map((screenshot) => screenshot.data)
+    const currentSolution = memoryHelper.getMemoryState().activeSession.solution
+    const memoryContext = this.buildMemoryContext("solve", language, {
+      userText: normalizedUserText,
+      memoryMode: "general"
+    })
+
+    const promptText = [
+      "Respond like a helpful general-purpose AI assistant.",
+      "You may answer any topic including science, math, biology, civics, code, and general knowledge.",
+      "If the question is about code, you may still provide code when useful.",
+      currentSolution?.code ? `Previous assistant response:\n${currentSolution.code}` : "",
+      `User request:\n${normalizedUserText}`,
+      imageDataList.length > 0
+        ? "Use attached screenshots as additional context when relevant."
+        : "No screenshots were attached.",
+      memoryContext
+    ]
+      .filter(Boolean)
+      .join("\n\n")
+
+    let responseContent = ""
+
+    if (config.apiProvider === "ollama") {
+      responseContent = await this.callOllamaChatStream(
+        config,
+        imageDataList.length > 0
+          ? config.extractionModel || "llama3.2-vision:11b"
+          : config.solutionModel || "qwen2.5-coder:7b",
+        [
+          {
+            role: "system",
+            content:
+              "You are a helpful general assistant. Answer naturally, clearly, and directly. If code is requested, include it; otherwise, respond in normal prose."
+          },
+          {
+            role: "user",
+            content: promptText,
+            ...(imageDataList.length > 0 ? { images: imageDataList } : {})
+          }
+        ],
+        signal,
+        ({ accumulated }) => {
+          if (mainWindow) {
+            mainWindow.webContents.send(this.deps.PROCESSING_EVENTS.SOLUTION_STREAM, {
+              content: accumulated
+            })
+          }
+        }
+      )
+    } else {
+      return { success: false, error: "General mode currently supports Ollama in this build." }
+    }
+
+    const bulletPoints = responseContent.match(/(?:^|\n)\s*(?:[-*•]|\d+\.)\s*(.*)/g)
+    const thoughts = bulletPoints
+      ? bulletPoints
+          .map((point) => point.replace(/^\s*(?:[-*•]|\d+\.)\s*/, "").trim())
+          .filter(Boolean)
+          .slice(0, 5)
+      : []
+
+    return {
+      success: true,
+      data: {
+        code: responseContent.trim(),
+        thoughts,
+        time_complexity: "",
+        space_complexity: "",
+        response_mode: "general"
+      }
+    }
+  }
+
   private async processExtraScreenshotsHelper(
     screenshots: Array<{ path: string; data: string }>,
     signal: AbortSignal
@@ -1358,7 +1833,8 @@ ${memoryContext}
       }
 
       const memoryContext = this.buildMemoryContext("debug", language, {
-        currentProblemStatement: problemInfo.problem_statement
+        currentProblemStatement: problemInfo.problem_statement,
+        memoryMode: "coding"
       })
 
       // Update progress status

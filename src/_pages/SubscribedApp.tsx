@@ -1,6 +1,7 @@
 // file: src/components/SubscribedApp.tsx
 import { useQueryClient } from "@tanstack/react-query"
-import { useEffect, useRef, useState } from "react"
+import React from "react"
+import { useEffect, useState } from "react"
 import Queue from "../_pages/Queue"
 import Solutions from "../_pages/Solutions"
 import { useToast } from "../contexts/toast"
@@ -10,17 +11,18 @@ interface SubscribedAppProps {
   currentLanguage: string
   setLanguage: (language: string) => void
   initialView?: "queue" | "solutions" | "debug"
+  onOpenSettings: (section?: "ollama" | "layer") => void
 }
 
 const SubscribedApp: React.FC<SubscribedAppProps> = ({
   credits,
   currentLanguage,
   setLanguage,
-  initialView = "queue"
+  initialView = "queue",
+  onOpenSettings
 }) => {
   const queryClient = useQueryClient()
   const [view, setView] = useState<"queue" | "solutions" | "debug">(initialView)
-  const containerRef = useRef<HTMLDivElement>(null)
   const { showToast } = useToast()
 
   useEffect(() => {
@@ -49,48 +51,6 @@ const SubscribedApp: React.FC<SubscribedAppProps> = ({
       cleanup()
     }
   }, [])
-
-  // Dynamically update the window size
-  useEffect(() => {
-    if (!containerRef.current) return
-
-    const updateDimensions = () => {
-      if (!containerRef.current) return
-      const height = containerRef.current.scrollHeight || 600
-      const width = containerRef.current.scrollWidth || 800
-      window.electronAPI?.updateContentDimensions({ width, height })
-    }
-
-    // Force initial dimension update immediately
-    updateDimensions()
-    
-    // Set a fallback timer to ensure dimensions are set even if content isn't fully loaded
-    const fallbackTimer = setTimeout(() => {
-      window.electronAPI?.updateContentDimensions({ width: 800, height: 600 })
-    }, 500)
-
-    const resizeObserver = new ResizeObserver(updateDimensions)
-    resizeObserver.observe(containerRef.current)
-
-    // Also watch DOM changes
-    const mutationObserver = new MutationObserver(updateDimensions)
-    mutationObserver.observe(containerRef.current, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      characterData: true
-    })
-
-    // Do another update after a delay to catch any late-loading content
-    const delayedUpdate = setTimeout(updateDimensions, 1000)
-
-    return () => {
-      resizeObserver.disconnect()
-      mutationObserver.disconnect()
-      clearTimeout(fallbackTimer)
-      clearTimeout(delayedUpdate)
-    }
-  }, [view])
 
   // Listen for events that might switch views or show errors
   useEffect(() => {
@@ -125,7 +85,7 @@ const SubscribedApp: React.FC<SubscribedAppProps> = ({
       window.electronAPI.onResetView(() => {
         queryClient.setQueryData(["problem_statement"], null)
       }),
-      window.electronAPI.onProblemExtracted((data: any) => {
+      window.electronAPI.onProblemExtracted((data: unknown) => {
         if (view === "queue") {
           queryClient.invalidateQueries({
             queryKey: ["problem_statement"]
@@ -141,13 +101,14 @@ const SubscribedApp: React.FC<SubscribedAppProps> = ({
   }, [view])
 
   return (
-    <div ref={containerRef} className="min-h-0">
+    <div className="min-h-0">
       {view === "queue" ? (
         <Queue
           setView={setView}
           credits={credits}
           currentLanguage={currentLanguage}
           setLanguage={setLanguage}
+          onOpenSettings={onOpenSettings}
         />
       ) : view === "solutions" ? (
         <Solutions
@@ -155,6 +116,7 @@ const SubscribedApp: React.FC<SubscribedAppProps> = ({
           credits={credits}
           currentLanguage={currentLanguage}
           setLanguage={setLanguage}
+          onOpenSettings={onOpenSettings}
         />
       ) : null}
     </div>

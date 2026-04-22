@@ -23,16 +23,18 @@ const ScreenshotQueue: React.FC<ScreenshotQueueProps> = ({
   const displayScreenshots = screenshots.slice(0, 5)
 
   return (
-    <div className="grid w-full grid-cols-[repeat(auto-fit,minmax(132px,1fr))] gap-3">
-      {displayScreenshots.map((screenshot, index) => (
-        <ScreenshotItem
-          key={screenshot.path}
-          isLoading={isLoading}
-          screenshot={screenshot}
-          index={index}
-          onDelete={onDeleteScreenshot}
-        />
-      ))}
+    <div className="flex w-full justify-center">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(96px,96px))] justify-center gap-2.5">
+        {displayScreenshots.map((screenshot, index) => (
+          <ScreenshotItem
+            key={screenshot.path}
+            isLoading={isLoading}
+            screenshot={screenshot}
+            index={index}
+            onDelete={onDeleteScreenshot}
+          />
+        ))}
+      </div>
     </div>
   )
 }
