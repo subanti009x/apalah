@@ -77,9 +77,17 @@ function syncWindowInteractionState(win?: BrowserWindow | null): void {
   const targetWindow = win ?? state.mainWindow
   if (!targetWindow || targetWindow.isDestroyed()) return
 
+  // On Windows, Superadmin click-through can leave the renderer stuck after
+  // follow-up submissions because the window stops accepting normal pointer
+  // interaction while the user is still actively working in it.
+  const shouldUseSuperadminClickThrough = process.platform !== "win32"
   const shouldIgnoreMouseEvents =
     !state.isWindowVisible ||
-    (state.superadminMode && !state.isSettingsDialogOpen)
+    (
+      shouldUseSuperadminClickThrough &&
+      state.superadminMode &&
+      !state.isSettingsDialogOpen
+    )
 
   if (shouldIgnoreMouseEvents) {
     targetWindow.setIgnoreMouseEvents(true, { forward: true })

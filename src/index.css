@@ -46,6 +46,112 @@ body {
   box-sizing: border-box;
 }
 
+/* Keep pointer/text interactions visually flat across the app. */
+*,
+*::before,
+*::after {
+  -webkit-tap-highlight-color: transparent;
+  cursor: default !important;
+}
+
+::selection {
+  background: transparent;
+  color: inherit;
+}
+
+::-moz-selection {
+  background: transparent;
+  color: inherit;
+}
+
+*:focus,
+*:focus-visible,
+*:active {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+button,
+input,
+select,
+textarea,
+a,
+[role="button"],
+[role="combobox"] {
+  transition: none !important;
+  animation: none !important;
+}
+
+button:hover,
+button:focus,
+button:focus-visible,
+button:active,
+input:hover,
+input:focus,
+input:focus-visible,
+input:active,
+select:hover,
+select:focus,
+select:focus-visible,
+select:active,
+textarea:hover,
+textarea:focus,
+textarea:focus-visible,
+textarea:active,
+a:hover,
+a:focus,
+a:focus-visible,
+a:active,
+[role="button"]:hover,
+[role="button"]:focus,
+[role="button"]:focus-visible,
+[role="button"]:active,
+[role="combobox"]:hover,
+[role="combobox"]:focus,
+[role="combobox"]:focus-visible,
+[role="combobox"]:active {
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+input:focus,
+input:focus-visible,
+select:focus,
+select:focus-visible,
+textarea:focus,
+textarea:focus-visible {
+  border-color: inherit !important;
+}
+
+input,
+textarea,
+select,
+button,
+a,
+label,
+summary,
+pre,
+code,
+p,
+span,
+div {
+  cursor: default !important;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+textarea:-webkit-autofill:hover,
+textarea:-webkit-autofill:focus,
+select:-webkit-autofill,
+select:-webkit-autofill:hover,
+select:-webkit-autofill:focus {
+  -webkit-text-fill-color: inherit;
+  -webkit-box-shadow: 0 0 0 1000px transparent inset;
+  transition: background-color 0s, color 0s;
+}
+
 *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
