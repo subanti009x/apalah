@@ -262,7 +262,7 @@ const Queue: React.FC<QueueProps> = ({
                 Capture the problem, then generate a solution.
               </h1>
             </div>
-            <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/65">
+            <div className="rounded-2xl border border-white/15 bg-white/[0.08] px-4 py-3 text-sm text-white/70 backdrop-blur-xl">
               Up to 5 screenshots stay visible as a compact strip across screen sizes.
             </div>
           </div>
@@ -276,7 +276,7 @@ const Queue: React.FC<QueueProps> = ({
           />
             </div>
 
-            <div className="rounded-[1.4rem] border border-white/10 bg-white/[0.03] p-4 sm:p-5">
+            <div className="rounded-[1.4rem] border border-white/15 bg-white/[0.05] p-4 backdrop-blur-2xl sm:p-5">
               <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
                 <div>
                   <p className="app-section-title">Prompt Input</p>
@@ -284,7 +284,7 @@ const Queue: React.FC<QueueProps> = ({
                     Tulis soal atau konteks tambahan seperti pada aplikasi chatbot. Bisa dipakai sendiri atau digabung dengan screenshot.
                   </p>
                 </div>
-                <div className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-white/55">
+                <div className="rounded-full border border-white/15 bg-white/[0.08] px-3 py-1 text-xs text-white/60 backdrop-blur-xl">
                   {promptText.trim().length} chars
                 </div>
               </div>
@@ -295,7 +295,7 @@ const Queue: React.FC<QueueProps> = ({
                   value={promptText}
                   onChange={(e) => setPromptText(e.target.value)}
                   placeholder="Paste problem statement, constraints, examples, atau pertanyaan Anda di sini..."
-                  className="min-h-[140px] w-full resize-y rounded-[1.25rem] border border-white/10 bg-black/35 px-4 py-4 text-sm leading-7 text-white outline-none transition placeholder:text-white/30 focus:border-cyan-200/30"
+                  className="min-h-[140px] w-full resize-y rounded-[1.25rem] border border-white/15 bg-black/20 px-4 py-4 text-sm leading-7 text-white outline-none backdrop-blur-xl transition placeholder:text-white/35 focus:border-cyan-200/30"
                 />
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-xs text-white/45">
@@ -305,7 +305,7 @@ const Queue: React.FC<QueueProps> = ({
                     <button
                       type="button"
                       onClick={handleTerminate}
-                      className="inline-flex h-11 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.03] px-5 text-sm font-semibold text-white transition hover:bg-white/8"
+                      className="inline-flex h-11 items-center justify-center rounded-2xl border border-white/15 bg-white/[0.06] px-5 text-sm font-semibold text-white backdrop-blur-xl transition hover:bg-white/10"
                     >
                       Terminate
                     </button>

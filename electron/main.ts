@@ -465,6 +465,12 @@ async function createWindow(): Promise<void> {
   // Add more detailed logging for window events
   state.mainWindow.webContents.on("did-finish-load", () => {
     console.log("Window finished loading")
+    if (!state.mainWindow?.isDestroyed() && !state.isWindowVisible) {
+      showMainWindow()
+      if (isWindows) {
+        state.mainWindow.focus()
+      }
+    }
   })
   state.mainWindow.webContents.on(
     "did-fail-load",
